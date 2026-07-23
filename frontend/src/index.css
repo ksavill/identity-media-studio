@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #090b10;
+  --color-panel: #11141b;
+  --color-panel2: #181c25;
+  --color-edge: #242a37;
+  --color-edge2: #353e50;
+  --color-accent: #9f7aea;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+html {
+  color-scheme: dark;
+}
+
+html[data-theme='light'] {
+  color-scheme: light;
+  --color-ink: #f4f6fa;
+  --color-panel: #ffffff;
+  --color-panel2: #eef1f6;
+  --color-edge: #dce1ea;
+  --color-edge2: #c4ccd9;
+  --color-accent: #7357c7;
+
+  /* Existing components use the zinc scale semantically (100 = strongest text,
+     600 = quietest text). Reverse that relationship for the light palette. */
+  --color-zinc-50: #111827;
+  --color-zinc-100: #172033;
+  --color-zinc-200: #273449;
+  --color-zinc-300: #34445b;
+  --color-zinc-400: #4b5d75;
+  --color-zinc-500: #64748b;
+  --color-zinc-600: #8996a8;
+  --color-zinc-700: #c4ccd8;
+  --color-zinc-800: #e1e6ed;
+  --color-zinc-900: #eef1f5;
+  --color-zinc-950: #f8fafc;
+
+  --color-violet-200: #5b3db3;
+  --color-violet-300: #6546bb;
+  --color-violet-400: #7357c7;
+  --color-emerald-200: #047857;
+  --color-emerald-300: #047857;
+  --color-emerald-950: #ecfdf5;
+  --color-amber-300: #a85108;
+  --color-red-200: #991b1b;
+  --color-red-300: #b4232f;
+  --color-red-950: #fef2f2;
+  --color-sky-300: #0369a1;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-ink);
+  color: var(--color-zinc-300);
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 68%, transparent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
+* {
+  scrollbar-color: var(--color-edge2) transparent;
+  scrollbar-width: thin;
+}
+
+.app-canvas {
+  background:
+    radial-gradient(circle at 82% -10%, color-mix(in srgb, var(--color-accent) 8%, transparent), transparent 30rem),
+    var(--color-ink);
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.dialog-backdrop { animation: fade-in 140ms ease-out; }
+.dialog-panel,
+.toast-enter { animation: dialog-in 180ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog-backdrop,
+  .dialog-panel,
+  .toast-enter { animation: none; }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex min-h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-edge bg-panel2 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-zinc-300 shadow-sm transition-all hover:-translate-y-px hover:border-edge2 hover:text-zinc-100 hover:shadow disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn-accent {
+    @apply border-violet-400/35 bg-violet-400/12 text-violet-300 hover:border-violet-400/60 hover:bg-violet-400/18 hover:text-violet-200;
+  }
+  .btn-danger {
+    @apply border-red-400/20 text-red-300/90 hover:border-red-400/50 hover:bg-red-400/10 hover:text-red-200;
+  }
+  .input {
+    @apply w-full rounded-lg border border-edge bg-ink px-3 py-2 text-sm text-zinc-200 shadow-xs transition-all placeholder:text-zinc-600 focus:border-violet-400/55 focus:ring-2 focus:ring-violet-400/10 focus:outline-none;
+  }
+  .label {
+    @apply mb-1 block text-[11px] font-medium tracking-wider text-zinc-500 uppercase;
+  }
+  .card {
+    @apply rounded-xl border border-edge bg-panel shadow-sm;
+  }
+  .th {
+    @apply border-b border-edge bg-panel2/45 px-3 py-2.5 text-left text-[10px] font-semibold tracking-[0.12em] text-zinc-500 uppercase;
+  }
+  .td {
+    @apply border-b border-edge/60 px-3 py-2.5 align-middle;
+  }
+  .mono {
+    @apply font-mono text-xs text-zinc-400;
+  }
+  .search-shell {
+    @apply h-10 rounded-xl border border-edge bg-ink/80 px-3 text-zinc-500 shadow-sm transition-all focus-within:border-violet-400/45 focus-within:ring-2 focus-within:ring-violet-400/10;
+  }
+  .theme-toggle {
+    @apply inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-edge bg-panel2 px-3 text-xs font-medium text-zinc-400 shadow-sm transition-all hover:border-edge2 hover:text-zinc-100;
+  }
+}
