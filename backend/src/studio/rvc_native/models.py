@@ -8,6 +8,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from studio.rvc_native.paths import model_root
@@ -28,19 +29,84 @@ class ModelFile:
 
 
 MODEL_FILES = (
-    ModelFile("contentvec_config", "embedders/contentvec/config.json", "2ddde063b795d38d9051a7215a092fecf4cfe148b54251e38de51d88d356898b", "inference"),
-    ModelFile("contentvec", "embedders/contentvec/pytorch_model.bin", "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e", "inference"),
-    ModelFile("rmvpe", "predictors/rmvpe.pt", "6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193", "inference"),
-    ModelFile("hifigan_d_32k", "pretrained_v2/f0D32k.pth", "bd7134e7793674c85474d5145d2d982e3c5d8124fc7bb6c20f710ed65808fa8a", "training"),
-    ModelFile("hifigan_d_40k", "pretrained_v2/f0D40k.pth", "6b6ab091e70801b28e3f41f335f2fc5f3f35c75b39ae2628d419644ec2b0fa09", "training"),
-    ModelFile("hifigan_d_48k", "pretrained_v2/f0D48k.pth", "2269b73c7a4cf34da09aea99274dabf99b2ddb8a42cbfb065fb3c0aa9a2fc748", "training"),
-    ModelFile("hifigan_g_32k", "pretrained_v2/f0G32k.pth", "2332611297b8d88c7436de8f17ef5f07a2119353e962cd93cda5806d59a1133d", "training"),
-    ModelFile("hifigan_g_40k", "pretrained_v2/f0G40k.pth", "3b2c44035e782c4b14ddc0bede9e2f4a724d025cd073f736d4f43708453adfcb", "training"),
-    ModelFile("hifigan_g_48k", "pretrained_v2/f0G48k.pth", "b5d51f589cc3632d4eae36a315b4179397695042edc01d15312e1bddc2b764a4", "training"),
-    ModelFile("refinegan_d_24k", "refinegan/f0D24k.pth", "a2207181b3fe6d91bb54355ab9822905e64f3e40f3793045f770bfb407a1d5f3", "training"),
-    ModelFile("refinegan_d_32k", "refinegan/f0D32k.pth", "3156102c0578a5c4a426a00e454abff274f287f4146c9db757546d36544296f7", "training"),
-    ModelFile("refinegan_g_24k", "refinegan/f0G24k.pth", "182901b02c47fd065a885d7f0b4b1256d8667373d687434e840a557fb4d3d5e3", "training"),
-    ModelFile("refinegan_g_32k", "refinegan/f0G32k.pth", "daad0a22ade3a1f206a65432ffe1705d090631b856d46781a8703e4ce0203484", "training"),
+    ModelFile(
+        "contentvec_config",
+        "embedders/contentvec/config.json",
+        "2ddde063b795d38d9051a7215a092fecf4cfe148b54251e38de51d88d356898b",
+        "inference",
+    ),
+    ModelFile(
+        "contentvec",
+        "embedders/contentvec/pytorch_model.bin",
+        "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e",
+        "inference",
+    ),
+    ModelFile(
+        "rmvpe",
+        "predictors/rmvpe.pt",
+        "6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193",
+        "inference",
+    ),
+    ModelFile(
+        "hifigan_d_32k",
+        "pretrained_v2/f0D32k.pth",
+        "bd7134e7793674c85474d5145d2d982e3c5d8124fc7bb6c20f710ed65808fa8a",
+        "training",
+    ),
+    ModelFile(
+        "hifigan_d_40k",
+        "pretrained_v2/f0D40k.pth",
+        "6b6ab091e70801b28e3f41f335f2fc5f3f35c75b39ae2628d419644ec2b0fa09",
+        "training",
+    ),
+    ModelFile(
+        "hifigan_d_48k",
+        "pretrained_v2/f0D48k.pth",
+        "2269b73c7a4cf34da09aea99274dabf99b2ddb8a42cbfb065fb3c0aa9a2fc748",
+        "training",
+    ),
+    ModelFile(
+        "hifigan_g_32k",
+        "pretrained_v2/f0G32k.pth",
+        "2332611297b8d88c7436de8f17ef5f07a2119353e962cd93cda5806d59a1133d",
+        "training",
+    ),
+    ModelFile(
+        "hifigan_g_40k",
+        "pretrained_v2/f0G40k.pth",
+        "3b2c44035e782c4b14ddc0bede9e2f4a724d025cd073f736d4f43708453adfcb",
+        "training",
+    ),
+    ModelFile(
+        "hifigan_g_48k",
+        "pretrained_v2/f0G48k.pth",
+        "b5d51f589cc3632d4eae36a315b4179397695042edc01d15312e1bddc2b764a4",
+        "training",
+    ),
+    ModelFile(
+        "refinegan_d_24k",
+        "refinegan/f0D24k.pth",
+        "a2207181b3fe6d91bb54355ab9822905e64f3e40f3793045f770bfb407a1d5f3",
+        "training",
+    ),
+    ModelFile(
+        "refinegan_d_32k",
+        "refinegan/f0D32k.pth",
+        "3156102c0578a5c4a426a00e454abff274f287f4146c9db757546d36544296f7",
+        "training",
+    ),
+    ModelFile(
+        "refinegan_g_24k",
+        "refinegan/f0G24k.pth",
+        "182901b02c47fd065a885d7f0b4b1256d8667373d687434e840a557fb4d3d5e3",
+        "training",
+    ),
+    ModelFile(
+        "refinegan_g_32k",
+        "refinegan/f0G32k.pth",
+        "daad0a22ade3a1f206a65432ffe1705d090631b856d46781a8703e4ce0203484",
+        "training",
+    ),
 )
 
 BY_KEY = {item.key: item for item in MODEL_FILES}
@@ -80,17 +146,24 @@ def install(item: ModelFile, root: Path | None = None) -> Path:
             break
         except FileExistsError:
             if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"timed out waiting for model download {item.key}"
-                ) from None
+                raise TimeoutError(f"timed out waiting for model download {item.key}") from None
             time.sleep(1)
             if ready(item, root):
                 return target
     partial = target.with_suffix(target.suffix + ".partial")
     try:
-        request = Request(item.url, headers={"User-Agent": "Studio-V4-native-RVC/1"})
+        url = item.url
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "huggingface.co"
+            or not parsed.path.startswith("/IAHispano/Applio/resolve/main/Resources/")
+        ):
+            raise ValueError("native RVC models must use the approved HTTPS repository")
+        request = Request(url, headers={"User-Agent": "Studio-V4-native-RVC/1"})
         digest = hashlib.sha256()
-        with urlopen(request, timeout=300) as response, partial.open("wb") as output:
+        # The URL is constructed from a fixed manifest and validated immediately above.
+        with urlopen(request, timeout=300) as response, partial.open("wb") as output:  # nosec B310
             while chunk := response.read(1024 * 1024):
                 output.write(chunk)
                 digest.update(chunk)

@@ -2,6 +2,8 @@
 .github
 data
 docs
+# User guides ship in the image: the in-app Help drawer and MCP resources serve them.
+!docs/user
 **/node_modules
 frontend/dist
 backend/.venv

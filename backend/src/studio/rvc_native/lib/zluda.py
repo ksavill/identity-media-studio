@@ -11,9 +11,7 @@ if torch.cuda.is_available() and torch.cuda.get_device_name().endswith("[ZLUDA]"
             # Check if the basis for this n_fft is already cached
             if n_fft in self.fourier_bases:
                 return self.fourier_bases[n_fft]
-            fourier_basis = torch.fft.fft(torch.eye(n_fft, device="cpu")).to(
-                self.device
-            )
+            fourier_basis = torch.fft.fft(torch.eye(n_fft, device="cpu")).to(self.device)
             # stack separated real and imaginary components and convert to torch tensor
             cutoff = n_fft // 2 + 1
             fourier_basis = torch.cat(
@@ -30,17 +28,13 @@ if torch.cuda.is_available() and torch.cuda.get_device_name().endswith("[ZLUDA]"
             fourier_basis = fourier_basis * window
             # pad input to center with reflect
             pad_amount = n_fft // 2
-            input = torch.nn.functional.pad(
-                input, (pad_amount, pad_amount), mode="reflect"
-            )
+            input = torch.nn.functional.pad(input, (pad_amount, pad_amount), mode="reflect")
             # separate input into n_fft-sized frames
             input_frames = input.unfold(1, n_fft, hop_length).permute(0, 2, 1)
             # apply fft to each frame
             fourier_transform = torch.matmul(fourier_basis, input_frames)
             cutoff = n_fft // 2 + 1
-            return torch.complex(
-                fourier_transform[:, :cutoff, :], fourier_transform[:, cutoff:, :]
-            )
+            return torch.complex(fourier_transform[:, :cutoff, :], fourier_transform[:, cutoff:, :])
 
     stft = STFT()
     _torch_stft = torch.stft
@@ -53,14 +47,12 @@ if torch.cuda.is_available() and torch.cuda.get_device_name().endswith("[ZLUDA]"
             and kwargs.get("return_complex") == True
         ):
             # use GPU accelerated calculation
-            return stft.transform(
-                input, kwargs.get("n_fft"), kwargs.get("hop_length"), window
-            )
+            return stft.transform(input, kwargs.get("n_fft"), kwargs.get("hop_length"), window)
         else:
             # simply do the operation on CPU
-            return _torch_stft(
-                input=input.cpu(), window=window.cpu(), *args, **kwargs
-            ).to(input.device)
+            return _torch_stft(input=input.cpu(), window=window.cpu(), *args, **kwargs).to(
+                input.device
+            )
 
     def z_jit(f, *_, **__):
         f.graph = torch._C.Graph()

@@ -92,17 +92,12 @@ class HiFiGANNSFGenerator(torch.nn.Module):
         self.f0_upsamp = torch.nn.Upsample(scale_factor=math.prod(upsample_rates))
         self.m_source = SourceModuleHnNSF(sample_rate=sr, harmonic_num=0)
 
-        self.conv_pre = torch.nn.Conv1d(
-            initial_channel, upsample_initial_channel, 7, 1, padding=3
-        )
+        self.conv_pre = torch.nn.Conv1d(initial_channel, upsample_initial_channel, 7, 1, padding=3)
 
         self.ups = torch.nn.ModuleList()
         self.noise_convs = torch.nn.ModuleList()
 
-        channels = [
-            upsample_initial_channel // (2 ** (i + 1))
-            for i in range(len(upsample_rates))
-        ]
+        channels = [upsample_initial_channel // (2 ** (i + 1)) for i in range(len(upsample_rates))]
         stride_f0s = [
             math.prod(upsample_rates[i + 1 :]) if i + 1 < len(upsample_rates) else 1
             for i in range(len(upsample_rates))
@@ -170,9 +165,7 @@ class HiFiGANNSFGenerator(torch.nn.Module):
         self.upp = math.prod(upsample_rates)
         self.lrelu_slope = LRELU_SLOPE
 
-    def forward(
-        self, x: torch.Tensor, f0: torch.Tensor, g: Optional[torch.Tensor] = None
-    ):
+    def forward(self, x: torch.Tensor, f0: torch.Tensor, g: Optional[torch.Tensor] = None):
         har_source, _, _ = self.m_source(f0, self.upp)
         har_source = har_source.transpose(1, 2)
         # new tensor

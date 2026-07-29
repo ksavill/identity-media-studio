@@ -1,13 +1,13 @@
 """initial schema
 
 Revision ID: 0951a46481dd
-Revises: 
+Revises:
 Create Date: 2026-07-14 12:16:17.864722
 
 """
-from alembic import op
-import sqlalchemy as sa
 import pgvector.sqlalchemy
+import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = '0951a46481dd'

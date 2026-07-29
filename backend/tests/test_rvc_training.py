@@ -1,6 +1,34 @@
+import tempfile
 from pathlib import Path
 
 from studio.services import rvc
+
+
+async def test_native_stage_uses_writable_numba_cache(tmp_path, monkeypatch):
+    captured = {}
+
+    class EmptyStdout:
+        async def readline(self):
+            return b""
+
+    class SuccessfulProcess:
+        stdout = EmptyStdout()
+
+        async def wait(self):
+            return 0
+
+    async def create_subprocess_exec(*args, **kwargs):
+        captured.update(kwargs)
+        return SuccessfulProcess()
+
+    monkeypatch.delenv("NUMBA_CACHE_DIR", raising=False)
+    monkeypatch.setattr(rvc.asyncio, "create_subprocess_exec", create_subprocess_exec)
+
+    await rvc._run_module("studio.rvc_native.train.extract.extract", [], cwd=tmp_path)
+
+    assert captured["env"]["NUMBA_CACHE_DIR"] == str(
+        Path(tempfile.gettempdir()) / "studio-numba-cache"
+    )
 
 
 async def test_native_training_uses_owned_modules_and_persistent_workspace(tmp_path, monkeypatch):
@@ -15,7 +43,9 @@ async def test_native_training_uses_owned_modules_and_persistent_workspace(tmp_p
 
     monkeypatch.setattr(rvc, "ensure", lambda **_kwargs: installed)
     monkeypatch.setattr(rvc, "_training_root", lambda _name: (root, experiment))
-    monkeypatch.setattr(rvc, "_verify_training_epoch", lambda *_args: experiment / "voice_1e_1s.pth")
+    monkeypatch.setattr(
+        rvc, "_verify_training_epoch", lambda *_args: experiment / "voice_1e_1s.pth"
+    )
 
     async def run_module(module, args, **kwargs):
         calls.append((module, args, kwargs["cwd"]))

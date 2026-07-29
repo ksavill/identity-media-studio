@@ -1,0 +1,54 @@
+{
+  "schema": "identity-media-studio.face-track-deployment-smoke.v1",
+  "recorded_at": "2026-07-27",
+  "scope": "technical_smoke_only",
+  "passed": true,
+  "deployment": {
+    "compose_image_id": "sha256:c7bc535a83e88472e227db33d881b2e3704ac508fac90c8c07f0ad1d07b0405c",
+    "worker_health": "healthy",
+    "model_pack": "buffalo_l",
+    "model_cache": "/models/insightface/models/buffalo_l",
+    "model_cache_size_mb_approx": 326,
+    "cache_survived_worker_restart": true,
+    "execution_provider": "CPUExecutionProvider"
+  },
+  "input": {
+    "sha256": "e0e7899379e9e5cd072b217212c6a78eb294ab3dba2f486083d771d694c51080",
+    "container": "mp4",
+    "video_codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "duration_ms": 9380
+  },
+  "parameters": {
+    "sample_interval_ms": 1000,
+    "detection_size": 320
+  },
+  "cold_cache_run": {
+    "elapsed_seconds": 44.638,
+    "included_model_download": true,
+    "download_kb_approx": 281857,
+    "track_count": 7,
+    "sample_count": 8,
+    "mean_detection_confidence": 0.7066,
+    "finite_normalized_regions": true
+  },
+  "post_restart_cached_run": {
+    "elapsed_seconds": 13.623,
+    "download_observed": false,
+    "track_count": 7,
+    "sample_count": 8,
+    "mean_detection_confidence": 0.7225,
+    "finite_normalized_regions": true
+  },
+  "qualification": {
+    "production_promoted": false,
+    "ground_truth_available": false,
+    "idf1_measured": false,
+    "precision_recall_measured": false,
+    "cohort_bias_reviewed": false,
+    "spoofing_adversarial_reviewed": false,
+    "model_license_reviewed": false
+  },
+  "interpretation": "Real deployed inference and persistent model caching work. Seven tracks from eight sampled detections suggest likely fragmentation; without annotated ground truth this is not accuracy or production-promotion evidence."
+}

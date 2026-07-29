@@ -65,15 +65,9 @@ def generate_filelist(model_path: str, sample_rate: int, include_mutes: int = 2)
         mute_audio_path = os.path.relpath(
             os.path.join(mute_base_path, "sliced_audios", f"mute{sample_rate}.wav")
         )
-        mute_feature_path = os.path.relpath(
-            os.path.join(mute_base_path, f"extracted", "mute.npy")
-        )
-        mute_f0_path = os.path.relpath(
-            os.path.join(mute_base_path, "f0", "mute.wav.npy")
-        )
-        mute_f0nsf_path = os.path.relpath(
-            os.path.join(mute_base_path, "f0_voiced", "mute.wav.npy")
-        )
+        mute_feature_path = os.path.relpath(os.path.join(mute_base_path, f"extracted", "mute.npy"))
+        mute_f0_path = os.path.relpath(os.path.join(mute_base_path, "f0", "mute.wav.npy"))
+        mute_f0nsf_path = os.path.relpath(os.path.join(mute_base_path, "f0_voiced", "mute.wav.npy"))
 
         # adding x files per sid
         for sid in sids * include_mutes:

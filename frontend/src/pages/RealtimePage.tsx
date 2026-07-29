@@ -31,7 +31,15 @@ export function RealtimePage() {
   const [profileId, setProfileId] = useState('')
   const [phase, setPhase] = useState<Phase>('idle')
   const [message, setMessage] = useState('')
-  const [latency, setLatency] = useState<number | null>(null)
+  const [networkRtt, setNetworkRtt] = useState<number | null>(null)
+  const [serverPipelineLatency, setServerPipelineLatency] = useState<number | null>(null)
+  const [queueWait, setQueueWait] = useState<number | null>(null)
+  const [gpuWait, setGpuWait] = useState<number | null>(null)
+  const [sessionCapacity, setSessionCapacity] = useState<number | null>(null)
+  const [watermark, setWatermark] = useState<{
+    watermark_id: string
+    disclosure: string
+  } | null>(null)
 
   const ctxRef = useRef<AudioContext | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -53,7 +61,12 @@ export function RealtimePage() {
     ctxRef.current = null
     playbackRef.current = null
     if (resetPhase) setPhase('idle')
-    setLatency(null)
+    setNetworkRtt(null)
+    setServerPipelineLatency(null)
+    setQueueWait(null)
+    setGpuWait(null)
+    setSessionCapacity(null)
+    setWatermark(null)
   }
 
   useEffect(() => () => stop(), [])
@@ -90,6 +103,7 @@ export function RealtimePage() {
         setPhase('loading')
         ws.send(JSON.stringify({
           profile_id: profileId,
+          project_id: projectId || null,
           sample_rate: sampleRate,
           block_ms: BLOCK_MS,
           auth_token: ticket.token,
@@ -99,6 +113,25 @@ export function RealtimePage() {
         if (typeof e.data === 'string') {
           const msg = JSON.parse(e.data)
           if (msg.type === 'ready') {
+            if (
+              typeof msg.synthetic_audio?.watermark_id !== 'string'
+              || typeof msg.synthetic_audio?.disclosure !== 'string'
+            ) {
+              setMessage('The realtime worker did not provide a synthetic-audio disclosure.')
+              setPhase('error')
+              stop(false)
+              return
+            }
+            setWatermark({
+              watermark_id: msg.synthetic_audio.watermark_id,
+              disclosure: msg.synthetic_audio.disclosure,
+            })
+            setGpuWait(Number.isFinite(msg.gpu_wait_ms) ? Math.round(msg.gpu_wait_ms) : null)
+            setSessionCapacity(
+              Number.isInteger(msg.concurrent_session_capacity)
+                ? msg.concurrent_session_capacity
+                : null,
+            )
             setPhase('live')
             capture.port.onmessage = (ev: MessageEvent<Int16Array>) => {
               if (ws.readyState === WebSocket.OPEN) {
@@ -111,7 +144,14 @@ export function RealtimePage() {
                 ws.send(JSON.stringify({ type: 'ping', t: performance.now() }))
             }, 1000)
           } else if (msg.type === 'pong') {
-            setLatency(Math.round(performance.now() - msg.t))
+            setNetworkRtt(Math.round(performance.now() - msg.t))
+          } else if (msg.type === 'audio_metrics') {
+            if (Number.isFinite(msg.server_pipeline_ms)) {
+              setServerPipelineLatency(Math.round(msg.server_pipeline_ms))
+            }
+            if (Number.isFinite(msg.queue_wait_ms)) {
+              setQueueWait(Math.round(msg.queue_wait_ms))
+            }
           } else if (msg.type === 'error') {
             setMessage(msg.message)
             setPhase('error')
@@ -150,10 +190,11 @@ export function RealtimePage() {
       {trained.length === 0 ? (
         <Empty>
           No trained RVC profiles yet. Go to the{' '}
-          <Link to={projectPath(projectId, 'speakers')} className="text-violet-300 hover:underline">
+          <Link to={projectPath(projectId, 'speakers')} className="text-violet-300 underline underline-offset-2">
             {projectId ? 'project speakers' : 'speaker registry'}
           </Link>
-          , promote a speaker, and check “also train an RVC model”.
+          , use “Promote to voice profile” on a speaker, then open the Voice library and
+          use “Curate data…” followed by “Queue RVC training”.
         </Empty>
       ) : (
         <div className="card space-y-4 px-5 py-5">
@@ -184,19 +225,43 @@ export function RealtimePage() {
               </button>
             )}
             <StatusPill phase={phase} />
-            {latency != null && (
-              <span className="ml-auto font-mono text-xs text-zinc-400" title="mic → converted → back round-trip">
-                round-trip ~{latency} ms
+            {(serverPipelineLatency != null || networkRtt != null) && (
+              <span
+                className="ml-auto text-right font-mono text-xs text-zinc-400"
+                title="Server audio timing covers receipt of one complete input block through converted output. Network RTT is measured separately and neither value includes browser playback buffering."
+              >
+                {serverPipelineLatency != null
+                  ? `audio pipeline ${serverPipelineLatency} ms`
+                  : 'audio pipeline measuring…'}
+                {networkRtt != null ? <><br />network RTT {networkRtt} ms</> : null}
+                {queueWait != null && queueWait >= BLOCK_MS
+                  ? <><br /><span className="text-amber-300">queue {queueWait} ms</span></>
+                  : null}
               </span>
             )}
           </div>
 
           {message && <ErrorNote error={message} />}
 
+          <div className="rounded-md border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+            Live converted speech is synthetic audio. Studio continuously embeds its
+            in-band marker before playback and supplies a signed disclosure in the
+            session handshake.
+            {watermark ? (
+              <span className="ml-1 font-mono text-amber-300">
+                marker {watermark.watermark_id.slice(0, 8)}
+              </span>
+            ) : null}
+          </div>
+
           <p className="text-[11px] leading-relaxed text-zinc-600">
-            Block size {BLOCK_MS} ms. First start loads the model (a few seconds). With the
-            V4 managed SOLA engine, latency is ~120 ms and keeps up with live speech.
-            Uploaded and trained models are loaded only from V4's content-addressed storage.
+            Block size {BLOCK_MS} ms. First start loads the model (a few seconds). Reported
+            audio-pipeline latency measures worker receipt through converted output; browser
+            capture, network transit, and playback buffering are additional.
+            This worker admits {sessionCapacity ?? 1} active GPU session at a time;
+            additional sessions wait for the current session to end.
+            {gpuWait != null && gpuWait > 0 ? ` This session waited ${gpuWait} ms for GPU ownership.` : ''}
+            Uploaded and trained models are loaded only from Studio's content-addressed storage.
             Headphones recommended to avoid a feedback loop.
           </p>
         </div>

@@ -4,8 +4,8 @@ Revision ID: 20260715_000003
 Revises: 20260714_000002
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20260715_000003"

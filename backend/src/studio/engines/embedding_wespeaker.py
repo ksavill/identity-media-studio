@@ -8,17 +8,30 @@ from pathlib import Path
 
 import numpy as np
 
-from studio.engines.base import EmbeddingEngine, EngineStatus, Secrets, module_missing
+from studio.engines.base import (
+    RELEASE_CONFORMANCE,
+    EmbeddingEngine,
+    EngineCacheStatus,
+    EngineStatus,
+    Secrets,
+    module_missing,
+)
 
 MODEL_ID = "pyannote/wespeaker-voxceleb-resnet34-LM"
+MODEL_REVISION = "837717ddb9ff5507820346191109dc79c958d614"
 MIN_SPAN_MS = 500  # embeddings on sub-0.5s spans are noise (V2 had the same floor)
 
 
 class WeSpeakerEmbedding(EmbeddingEngine):
+    release_evaluation = RELEASE_CONFORMANCE
     id = "wespeaker-resnet34-lm"
     display_name = "WeSpeaker ResNet34-LM (local)"
     description = "Cross-file speaker matching embeddings. ~0.7% EER; ungated download."
     setup = ["Install the extra: uv sync --extra diarization"]
+
+    cache_loaded_attribute = "_inference"
+    cache_identity_attribute = "id"
+    supports_prewarm = True
 
     def __init__(self) -> None:
         self._inference = None
@@ -37,9 +50,15 @@ class WeSpeakerEmbedding(EmbeddingEngine):
             from pyannote.audio import Inference, Model
 
             try:
-                model = Model.from_pretrained(MODEL_ID, token=token)
+                model = Model.from_pretrained(
+                    f"{MODEL_ID}@{MODEL_REVISION}",
+                    token=token,
+                )
             except TypeError:  # pyannote 3.x kwarg name
-                model = Model.from_pretrained(MODEL_ID, use_auth_token=token)
+                model = Model.from_pretrained(
+                    f"{MODEL_ID}@{MODEL_REVISION}",
+                    use_auth_token=token,
+                )
             inference = Inference(model, window="whole")
             if torch.cuda.is_available():
                 inference.to(torch.device("cuda"))
@@ -63,6 +82,14 @@ class WeSpeakerEmbedding(EmbeddingEngine):
         mean = np.mean(np.stack(vectors), axis=0)
         norm = float(np.linalg.norm(mean))
         return mean / norm if norm > 0 else None
+
+    def prewarm(self, secrets: Secrets, params: dict) -> EngineCacheStatus:
+        if params:
+            raise ValueError("WeSpeaker prewarming does not accept runtime parameters")
+        self._load(secrets.get("hf_token"))
+        status = self.cache_status()
+        assert status is not None
+        return status
 
     def unload(self) -> None:
         self._inference = None

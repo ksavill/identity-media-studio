@@ -55,13 +55,7 @@ class F0Extractor:
             audio = librosa.to_mono(self.x)
             audio_length = len(audio)
             f0_target_length = (audio_length // self.hop_length) + 1
-            audio = (
-                torch.from_numpy(audio)
-                .float()
-                .unsqueeze(0)
-                .unsqueeze(-1)
-                .to(config.device)
-            )
+            audio = torch.from_numpy(audio).float().unsqueeze(0).unsqueeze(-1).to(config.device)
             model = torchfcpe.spawn_bundled_infer_model(device=config.device)
 
             f0 = model.infer(

@@ -121,3 +121,40 @@ async def test_all_spans_are_dispatched_as_one_batch(tmp_path, profile):
     assert engine.batches == 1
     assert engine.pair_count == 2
     assert report["spans_converted"] == 2
+
+
+async def test_channel_targeted_replacement_preserves_every_other_channel(tmp_path, profile):
+    sample_rate = 16_000
+    time = np.arange(sample_rate * 3, dtype=np.float32) / sample_rate
+    original = np.stack(
+        [
+            0.15 * np.sin(2 * np.pi * 220 * time),
+            0.30 * np.sin(2 * np.pi * 330 * time),
+        ],
+        axis=1,
+    )
+    stem = tmp_path / "channel-stem.wav"
+    dsp.write_wav(stem, original, sample_rate)
+    out = tmp_path / "channel-out.wav"
+
+    report = await replacement.render_replacement(
+        vocal_stem=stem,
+        instrumental_stem=None,
+        target_segments_ms=[(1000, 2000)],
+        other_segments_ms=[],
+        vc_engine=StubVc(),
+        profile=profile,
+        params={"stub_gain": -1.0, "pad_ms": 0, "crossfade_ms": 10},
+        secrets={},
+        work_dir=tmp_path,
+        out_path=out,
+        target_channel_index=1,
+    )
+
+    source, _ = dsp.read_wav(stem)
+    rendered, _ = dsp.read_wav(out)
+    assert np.max(np.abs(rendered[:, 0] - source[:, 0])) < 1e-3
+    midpoint = slice(int(1.1 * sample_rate), int(1.9 * sample_rate))
+    assert np.max(np.abs(rendered[midpoint, 1] + source[midpoint, 1])) < 0.02
+    assert report["target_channel_index"] == 1
+    assert report["target_channel_number"] == 2

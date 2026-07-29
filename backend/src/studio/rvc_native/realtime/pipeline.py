@@ -122,9 +122,7 @@ class Realtime_Pipeline:
         self._p_len_tensor = torch.zeros(1, device=self.device, dtype=torch.int64)
 
     def autotune_f0(self, f0, f0_autotune_strength):
-        notes = torch.as_tensor(
-            self.autotune.note_dict, dtype=f0.dtype, device=f0.device
-        )
+        notes = torch.as_tensor(self.autotune.note_dict, dtype=f0.dtype, device=f0.device)
         nearest = notes[torch.cdist(f0[:, None], notes[:, None]).argmin(dim=1)]
 
         return f0 + (nearest - f0) * f0_autotune_strength
@@ -162,12 +160,10 @@ class Realtime_Pipeline:
                 hop_size=self.window,
             )
 
-            f0_model.model.cents_mapping = torch.from_numpy(
-                f0_model.model.cents_mapping
-            ).to(self.device)
-            f0_model.model.infer_from_audio = types.MethodType(
-                _infer_from_audio, f0_model.model
+            f0_model.model.cents_mapping = torch.from_numpy(f0_model.model.cents_mapping).to(
+                self.device
             )
+            f0_model.model.infer_from_audio = types.MethodType(_infer_from_audio, f0_model.model)
             f0_model.model.to_local_average_cents = types.MethodType(
                 _to_local_average_cents, f0_model.model
             )
@@ -248,11 +244,7 @@ class Realtime_Pipeline:
                         -limit,
                         min(
                             limit,
-                            int(
-                                np.round(
-                                    12 * np.log2(proposed_pitch_threshold / median_f0)
-                                )
-                            ),
+                            int(np.round(12 * np.log2(proposed_pitch_threshold / median_f0))),
                         ),
                     )
             print(
@@ -320,11 +312,7 @@ class Realtime_Pipeline:
             if self.use_f0:
                 # Extract F0 from the most recent audio window only.
                 shift = (block_size_16k or skip_head * self.window) // self.window
-                f0_frame = (
-                    block_size_16k + 800
-                    if block_size_16k
-                    else skip_head * self.window + 800
-                )
+                f0_frame = block_size_16k + 800 if block_size_16k else skip_head * self.window + 800
                 if self.f0_method == "rmvpe":
                     f0_frame = 5120 * ((f0_frame - 1) // 5120 + 1) - 160
                 f0_frame = min(f0_frame, audio.shape[0])
@@ -380,27 +368,23 @@ class Realtime_Pipeline:
                 self.index = self.big_tsr = None
 
             # feature upsampling
-            feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(
-                0, 2, 1
-            )[:, :p_len, :]
+            feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)[
+                :, :p_len, :
+            ]
 
             if self.use_f0:
-                feats0 = F.interpolate(feats0.permute(0, 2, 1), scale_factor=2).permute(
-                    0, 2, 1
-                )[:, :p_len, :]
+                feats0 = F.interpolate(feats0.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)[
+                    :, :p_len, :
+                ]
                 pitch_p = pitch[-p_len:].unsqueeze(0)
-                pitchf_p = pitchf[-p_len:].unsqueeze(0) * (
-                    formant_length / return_length
-                )
+                pitchf_p = pitchf[-p_len:].unsqueeze(0) * (formant_length / return_length)
 
                 # Pitch protection blending
                 if protect < 0.5:
                     pitchff = pitchf_p.detach().clone()
                     pitchff[pitchf_p > 0] = 1
                     pitchff[pitchf_p < 1] = protect
-                    feats = feats * pitchff.unsqueeze(-1) + feats0 * (
-                        1 - pitchff.unsqueeze(-1)
-                    )
+                    feats = feats * pitchff.unsqueeze(-1) + feats0 * (1 - pitchff.unsqueeze(-1))
                     feats = feats.to(feats0.dtype)
             else:
                 pitch_p, pitchf_p = None, None
@@ -470,8 +454,7 @@ class Realtime_Pipeline:
         query = (big_tsr[ix] * weight.unsqueeze(2)).sum(dim=1)
 
         feats[0][skip_offset:] = (
-            query.unsqueeze(0) * index_rate
-            + (1.0 - index_rate) * feats[0][skip_offset:]
+            query.unsqueeze(0) * index_rate + (1.0 - index_rate) * feats[0][skip_offset:]
         )
         return feats
 

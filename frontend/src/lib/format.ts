@@ -1,5 +1,7 @@
 // Small formatting helpers shared across pages.
 
+import { currentLocale } from './locale'
+
 function pad(n: number): string {
   return String(n).padStart(2, '0')
 }
@@ -30,12 +32,20 @@ export function bytesToMB(bytes: number | null | undefined): string {
   return `${mb.toFixed(2)} MB`
 }
 
+/** Bytes -> compact storage size with a unit suited to the value. */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || Number.isNaN(bytes)) return '–'
+  const gib = bytes / (1024 * 1024 * 1024)
+  if (gib >= 1) return `${gib.toFixed(gib >= 10 ? 1 : 2)} GB`
+  return bytesToMB(bytes)
+}
+
 /** ISO timestamp -> locale short date + time. */
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return '–'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '–'
-  return d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
+  return d.toLocaleString(currentLocale(), { dateStyle: 'short', timeStyle: 'short' })
 }
 
 /** First 8 chars of an id/hash for compact display. */

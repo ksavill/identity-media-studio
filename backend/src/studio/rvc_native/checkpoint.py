@@ -69,4 +69,3 @@ def load_checkpoint(path: Path) -> tuple[dict, CheckpointInfo]:
         raise ValueError(f"unable to safely read RVC checkpoint: {exc}") from None
     info = inspect_payload(payload)
     return payload, info
-

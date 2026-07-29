@@ -3,6 +3,13 @@
 
 import { useCallback, useReducer, useRef, useState } from 'react'
 import type { SegmentOut } from '../lib/api'
+import { captionIssues } from './captionQa.mjs'
+import {
+  duplicateAsOverlap,
+  overlapQaIssues,
+  setOverlapGroupStatus,
+} from './overlapQa.mjs'
+import { lowTranscriptionConfidenceIssue } from './transcriptionQa.mjs'
 
 export interface EdSeg {
   eid: string
@@ -11,6 +18,11 @@ export interface EdSeg {
   label: string
   text: string | null
   confidence: number | null
+  transcription_confidence: number | null
+  overlap_status: 'none' | 'detected' | 'confirmed'
+  overlap_confidence: number | null
+  channel_index: number | null
+  channel_label: string | null
 }
 
 export const MIN_SEGMENT_MS = 60
@@ -38,6 +50,11 @@ export function fromServer(segments: SegmentOut[]): EdSeg[] {
       label: s.speaker_label ?? 'SPEAKER_00',
       text: s.text,
       confidence: s.confidence,
+      transcription_confidence: s.transcription_confidence,
+      overlap_status: s.overlap_status,
+      overlap_confidence: s.overlap_confidence,
+      channel_index: s.channel_index,
+      channel_label: s.channel_label,
     })),
   )
 }
@@ -72,7 +89,11 @@ export function renameLabel(segs: EdSeg[], from: string, to: string): EdSeg[] {
 }
 
 export function setText(segs: EdSeg[], eid: string, text: string): EdSeg[] {
-  return segs.map((s) => (s.eid === eid ? { ...s, text: text || null } : s))
+  return segs.map((s) => (
+    s.eid === eid
+      ? { ...s, text: text || null, transcription_confidence: null }
+      : s
+  ))
 }
 
 export function remove(segs: EdSeg[], eid: string): EdSeg[] {
@@ -84,8 +105,36 @@ export function addAt(segs: EdSeg[], t: number, label: string, total: number): E
   const end = Math.min(start + 2000, total)
   return sort([
     ...segs,
-    { eid: newEid(), start_ms: start, end_ms: end, label, text: null, confidence: null },
+    {
+      eid: newEid(),
+      start_ms: start,
+      end_ms: end,
+      label,
+      text: null,
+      confidence: null,
+      transcription_confidence: null,
+      overlap_status: 'none',
+      overlap_confidence: null,
+      channel_index: null,
+      channel_label: null,
+    },
   ])
+}
+
+export function setOverlapStatus(
+  segs: EdSeg[],
+  eid: string,
+  status: 'none' | 'confirmed',
+): EdSeg[] {
+  return setOverlapGroupStatus(segs, eid, status)
+}
+
+export function addOverlappingSpeaker(
+  segs: EdSeg[],
+  eid: string,
+  label: string,
+): EdSeg[] {
+  return duplicateAsOverlap(segs, eid, label, newEid())
 }
 
 /** Split the segment containing (or given as) eid at time t. Text stays on the left half. */
@@ -94,7 +143,13 @@ export function splitAt(segs: EdSeg[], eid: string, t: number): { segs: EdSeg[];
   if (!s) return null
   const cut = Math.round(t)
   if (cut - s.start_ms < MIN_SEGMENT_MS || s.end_ms - cut < MIN_SEGMENT_MS) return null
-  const right: EdSeg = { ...s, eid: newEid(), start_ms: cut, text: null }
+  const right: EdSeg = {
+    ...s,
+    eid: newEid(),
+    start_ms: cut,
+    text: null,
+    transcription_confidence: null,
+  }
   const left: EdSeg = { ...s, end_ms: cut }
   return {
     segs: sort(segs.flatMap((x) => (x.eid === eid ? [left, right] : [x]))),
@@ -114,6 +169,21 @@ export function mergeWithNext(segs: EdSeg[], eid: string): EdSeg[] | null {
     ...me,
     end_ms: Math.max(me.end_ms, next.end_ms),
     text: [me.text, next.text].filter(Boolean).join(' ') || null,
+    overlap_status: 'none',
+    overlap_confidence: null,
+    transcription_confidence: (
+      me.transcription_confidence == null
+        ? next.transcription_confidence
+        : next.transcription_confidence == null
+          ? me.transcription_confidence
+          : (
+              me.transcription_confidence * (me.end_ms - me.start_ms)
+              + next.transcription_confidence * (next.end_ms - next.start_ms)
+            ) / (
+              me.end_ms - me.start_ms
+              + next.end_ms - next.start_ms
+            )
+    ),
   }
   return sort(ordered.filter((s) => s.eid !== next.eid).map((s) => (s.eid === eid ? merged : s)))
 }
@@ -125,14 +195,24 @@ export function segmentAt(segs: EdSeg[], t: number): EdSeg | undefined {
 // ---------- QA ----------
 
 export interface QaIssue {
-  kind: 'overlap' | 'short'
+  kind:
+    | 'detected_overlap'
+    | 'unmarked_overlap'
+    | 'same_speaker_overlap'
+    | 'orphan_overlap'
+    | 'short'
+    | 'caption_duration'
+    | 'caption_line'
+    | 'caption_speed'
+    | 'caption_lines'
+    | 'low_transcription_confidence'
   eids: string[]
   at_ms: number
   detail: string
 }
 
 export function computeQa(segs: EdSeg[]): QaIssue[] {
-  const issues: QaIssue[] = []
+  const issues: QaIssue[] = [...overlapQaIssues(segs)]
   const ordered = sort(segs)
   for (let i = 0; i < ordered.length; i++) {
     const a = ordered[i]
@@ -141,16 +221,22 @@ export function computeQa(segs: EdSeg[]): QaIssue[] {
         kind: 'short',
         eids: [a.eid],
         at_ms: a.start_ms,
-        detail: `${a.label}: ${a.end_ms - a.start_ms}ms segment (may degrade cloning)`,
+        detail: `${a.label}: ${a.end_ms - a.start_ms}ms segment (may be too short to use)`,
       })
     }
-    for (let j = i + 1; j < ordered.length && ordered[j].start_ms < a.end_ms; j++) {
-      const b = ordered[j]
+    for (const issue of captionIssues(a)) {
       issues.push({
-        kind: 'overlap',
-        eids: [a.eid, b.eid],
-        at_ms: b.start_ms,
-        detail: `${a.label} ↔ ${b.label} overlap ${Math.min(a.end_ms, b.end_ms) - b.start_ms}ms`,
+        kind: issue.kind,
+        eids: [a.eid],
+        at_ms: a.start_ms,
+        detail: `${a.label}: ${issue.detail}`,
+      })
+    }
+    const transcriptionIssue = lowTranscriptionConfidenceIssue(a)
+    if (transcriptionIssue) {
+      issues.push({
+        ...transcriptionIssue,
+        eids: [a.eid],
       })
     }
   }
@@ -163,12 +249,16 @@ export function useEditorHistory() {
   const [segments, setSegmentsRaw] = useState<EdSeg[]>([])
   const past = useRef<EdSeg[][]>([])
   const future = useRef<EdSeg[][]>([])
+  // Undo depth (past length) at which segments match the saved baseline, so
+  // undoing back to it clears dirty. Negative once that state is unreachable.
+  const savedDepth = useRef(0)
   const [, bump] = useReducer((x: number) => x + 1, 0)
   const [dirty, setDirty] = useState(false)
 
   const loadBaseline = useCallback((segs: EdSeg[]) => {
     past.current = []
     future.current = []
+    savedDepth.current = 0
     setSegmentsRaw(segs)
     setDirty(false)
     bump()
@@ -179,8 +269,13 @@ export function useEditorHistory() {
       setSegmentsRaw((prev) => {
         const resolved = typeof next === 'function' ? next(prev) : next
         if (resolved === null || resolved === prev) return prev
+        // The saved state becomes unreachable if it lived in the redo stack.
+        if (savedDepth.current > past.current.length) savedDepth.current = -1
         past.current.push(prev)
-        if (past.current.length > 200) past.current.shift()
+        if (past.current.length > 200) {
+          past.current.shift()
+          savedDepth.current -= 1
+        }
         future.current = []
         setDirty(true)
         bump()
@@ -195,7 +290,7 @@ export function useEditorHistory() {
       const last = past.current.pop()
       if (!last) return prev
       future.current.push(prev)
-      setDirty(true)
+      setDirty(past.current.length !== savedDepth.current)
       bump()
       return last
     })
@@ -206,7 +301,7 @@ export function useEditorHistory() {
       const next = future.current.pop()
       if (!next) return prev
       past.current.push(prev)
-      setDirty(true)
+      setDirty(past.current.length !== savedDepth.current)
       bump()
       return next
     })

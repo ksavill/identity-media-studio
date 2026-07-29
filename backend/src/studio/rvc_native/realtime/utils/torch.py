@@ -23,14 +23,10 @@ def frame(x: torch.Tensor, frame_length: int, hop_length: int, axis: int = -1):
     """
 
     if x.shape[axis] < frame_length or hop_length < 1:
-        raise ValueError(
-            "Target axis length must be >= frame_length and hop_length >= 1"
-        )
+        raise ValueError("Target axis length must be >= frame_length and hop_length >= 1")
 
     axis = axis % x.ndim
-    if (
-        axis != x.ndim - 1
-    ):  # Move target axis to the last dimension for easier processing
+    if axis != x.ndim - 1:  # Move target axis to the last dimension for easier processing
         x = x.movedim(axis, -1)
 
     # Compute output shape and stride configuration
@@ -76,9 +72,7 @@ def rms(
     )
 
     if center:  # Pad signal so frames are centered
-        y = torch.nn.functional.pad(
-            y, (frame_length // 2, frame_length // 2), mode=pad_mode
-        )
+        y = torch.nn.functional.pad(y, (frame_length // 2, frame_length // 2), mode=pad_mode)
 
     x = frame(y, frame_length=frame_length, hop_length=hop_length)
     # Compute mean square energy per frame
@@ -145,9 +139,7 @@ class AudioProcessorTorch:
         rms2 = torch.maximum(rms2, torch.zeros_like(rms2) + 1e-6)
 
         # Adjust target audio RMS based on the source audio RMS
-        adjusted_audio = target_audio * (
-            torch.pow(rms1, 1 - rate) * torch.pow(rms2, rate - 1)
-        )
+        adjusted_audio = target_audio * (torch.pow(rms1, 1 - rate) * torch.pow(rms2, rate - 1))
         return adjusted_audio
 
 
@@ -226,9 +218,7 @@ class IndexWrapper:
             self.b_norms = None
         else:
             self.big_tensor = (
-                torch.from_numpy(self.big_npy)
-                .to(device=self.device, dtype=self.dtype)
-                .contiguous()
+                torch.from_numpy(self.big_npy).to(device=self.device, dtype=self.dtype).contiguous()
             )
             # Precompute ||b||² for distance calculation
             self.b_norms = (self.big_tensor**2).sum(dim=-1, keepdim=True).T.contiguous()
@@ -251,9 +241,7 @@ class IndexWrapper:
                     q_norm = (query**2).sum(dim=-1, keepdim=True)
                     # Compute squared L2 distances
                     distances = (
-                        torch.addmm(
-                            self.b_norms, query, self.big_tensor.T, alpha=-2.0, beta=1.0
-                        )
+                        torch.addmm(self.b_norms, query, self.big_tensor.T, alpha=-2.0, beta=1.0)
                         + q_norm
                     )
                     # Prevent negative values caused by floating-point precision

@@ -11,7 +11,6 @@ import sqlalchemy as sa
 from studio.api.routes import speakers as speaker_routes
 from studio.db.models import (
     AssetKind,
-    ConsentType,
     GlobalSpeaker,
     MediaFile,
     Project,
@@ -47,16 +46,25 @@ async def _seed(session_factory, storage, tmp_path):
         media_ids = []
         speaker_ids = {}
         for i, name in enumerate(("one", "two")):
-            wav = make_wav(tmp_path / f"{name}.wav", duration_s=10.0, amplitudes=(0.3,), freq=200 + i * 50)
+            wav = make_wav(
+                tmp_path / f"{name}.wav", duration_s=10.0, amplitudes=(0.3,), freq=200 + i * 50
+            )
             media = MediaFile(
-                project_id=project.id, display_name=f"{name}.wav", sha256=name.ljust(64, "0"), size_bytes=1
+                project_id=project.id,
+                display_name=f"{name}.wav",
+                sha256=name.ljust(64, "0"),
+                size_bytes=1,
             )
             session.add(media)
             await session.flush()
             await assets_svc.add_asset(
-                session, storage,
-                project_id=project.id, media_file_id=media.id,
-                kind=AssetKind.MASTER_WAV, src=wav, ext="wav",
+                session,
+                storage,
+                project_id=project.id,
+                media_file_id=media.id,
+                kind=AssetKind.MASTER_WAV,
+                src=wav,
+                ext="wav",
             )
             drafts = [
                 SegmentDraft(0, 4000, "alice"),
@@ -67,8 +75,12 @@ async def _seed(session_factory, storage, tmp_path):
             media_ids.append(media.id)
 
         speakers = (await session.execute(sa.select(Speaker))).scalars().all()
-        g_alice = GlobalSpeaker(name="alice-g", centroid=_vec(1), embedding_model_id="m", sample_seconds=10)
-        g_bob = GlobalSpeaker(name="bob-g", centroid=_vec(5), embedding_model_id="m", sample_seconds=6)
+        g_alice = GlobalSpeaker(
+            name="alice-g", centroid=_vec(1), embedding_model_id="m", sample_seconds=10
+        )
+        g_bob = GlobalSpeaker(
+            name="bob-g", centroid=_vec(5), embedding_model_id="m", sample_seconds=6
+        )
         session.add_all([g_alice, g_bob])
         await session.flush()
         for s in speakers:
@@ -77,9 +89,12 @@ async def _seed(session_factory, storage, tmp_path):
             speaker_ids[(s.label, s.media_file_id)] = s.id
             session.add(
                 SpeakerEmbedding(
-                    speaker_id=s.id, media_file_id=s.media_file_id, global_speaker_id=g.id,
+                    speaker_id=s.id,
+                    media_file_id=s.media_file_id,
+                    global_speaker_id=g.id,
                     vector=_vec(1 if s.label == "alice" else 5),
-                    model_id="m", speech_seconds=7.0 if s.label == "alice" else 3.0,
+                    model_id="m",
+                    speech_seconds=7.0 if s.label == "alice" else 3.0,
                 )
             )
         await session.commit()
@@ -118,9 +133,7 @@ async def test_project_speaker_segment_evidence_and_audio_exports(
         single = await speaker_routes.export_project_speaker_segment_audio(
             speaker_id, segment["id"], session, storage
         )
-        aggregate = await speaker_routes.export_project_speaker_audio(
-            speaker_id, session, storage
-        )
+        aggregate = await speaker_routes.export_project_speaker_audio(speaker_id, session, storage)
 
     single_path = Path(single.path)
     aggregate_path = Path(aggregate.path)
@@ -188,10 +201,11 @@ async def test_promote_to_voice_profile(session_factory, storage, tmp_path, monk
     async with session_factory() as session:
         promote_task = asyncio.create_task(
             speaker_hub.promote_to_voice_profile(
-                session, storage,
-                global_id=g_alice, name="alice-voice", description="",
-                consent_type=ConsentType.WRITTEN_CONSENT,
-                consent_reference="contract #42", consent_attested_by="kevin",
+                session,
+                storage,
+                global_id=g_alice,
+                name="alice-voice",
+                description="",
                 work_dir=work,
             )
         )
@@ -205,7 +219,6 @@ async def test_promote_to_voice_profile(session_factory, storage, tmp_path, monk
 
         profile = await session.get(VoiceProfile, profile_id)
         assert profile.status == VoiceProfileStatus.READY
-        assert profile.consent_type == ConsentType.WRITTEN_CONSENT
         ref = await speaker_hub.find_reference_asset(session, profile)
         assert ref is not None and ref.kind == AssetKind.VOICE_REFERENCE
         # alice has 4×(4s or 3s) usable segments -> comfortably over the 6s floor
@@ -219,7 +232,9 @@ async def test_promote_fails_without_enough_speech(session_factory, storage, tmp
         project = Project(name="thin-proj")
         session.add(project)
         await session.flush()
-        media = MediaFile(project_id=project.id, display_name="x.wav", sha256="x" * 64, size_bytes=1)
+        media = MediaFile(
+            project_id=project.id, display_name="x.wav", sha256="x" * 64, size_bytes=1
+        )
         session.add(media)
         await session.flush()
         await segments_svc.create_revision(
@@ -228,15 +243,19 @@ async def test_promote_fails_without_enough_speech(session_factory, storage, tmp
         g = GlobalSpeaker(name="solo-g", embedding_model_id="m")
         session.add(g)
         await session.flush()
-        speaker = (await session.execute(sa.select(Speaker).where(Speaker.label == "solo"))).scalar_one()
+        speaker = (
+            await session.execute(sa.select(Speaker).where(Speaker.label == "solo"))
+        ).scalar_one()
         speaker.global_speaker_id = g.id
         await session.commit()
         g_id = g.id
     async with session_factory() as session:
         with pytest.raises(ValueError, match="usable speech"):
             await speaker_hub.promote_to_voice_profile(
-                session, storage,
-                global_id=g_id, name="thin-voice", description="",
-                consent_type=ConsentType.SELF, consent_reference="r", consent_attested_by="k",
+                session,
+                storage,
+                global_id=g_id,
+                name="thin-voice",
+                description="",
                 work_dir=Path(tmp_path / "w2"),
             )

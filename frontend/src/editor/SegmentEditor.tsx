@@ -4,11 +4,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../lib/api'
+import { API_BASE, api } from '../lib/api'
 import type {
-  MediaDetailOut, PeaksData, RevisionOut, SegmentsResponse, SpeakerOut,
+  MediaDetailOut,
+  PeaksData,
+  PhotoFaceOut,
+  RevisionOut,
+  ReviewThreadOut,
+  SegmentsResponse,
+  SpeakerOut,
 } from '../lib/api'
 import { msToClock } from '../lib/format'
+import { showToast } from '../lib/toast'
+import { useUiState } from '../lib/uiState'
 import { Loading, ErrorNote } from '../components/bits'
 import { StatusChip } from '../components/StatusChip'
 import { TextPromptDialog } from '../components/Dialog'
@@ -18,11 +26,19 @@ import { SpeakerLanes } from './SpeakerLanes'
 import { TimelineScrubber } from './TimelineScrubber'
 import { SegmentPanel } from './SegmentPanel'
 import { QaPanel } from './QaPanel'
+import { UnifiedReviewTimeline } from './UnifiedReviewTimeline'
+import type { SceneEntry } from './UnifiedReviewTimeline'
 import { useEditorKeys, KEY_HELP } from './useEditorKeys'
 import * as core from './core'
 import type { EdSeg } from './core'
 
 const MIN_VIEW_MS = 500
+
+interface SceneIndex {
+  schema: 'identity-media-studio.video-scenes.v1'
+  duration_ms: number
+  entries: SceneEntry[]
+}
 
 export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; initialTimeMs?: number }) {
   const id = mediaId
@@ -54,7 +70,29 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
     () => (projectSpeakers.data ?? []).filter((speaker) => speaker.media_file_id === id),
     [id, projectSpeakers.data],
   )
-
+  const isVideo = media.data?.kind === 'video' || media.data?.kind === 'compound'
+  const sceneIndexAsset = media.data?.assets.find((asset) => asset.kind === 'scene_index')
+  const videoAsset = media.data?.assets.find((asset) => asset.kind === 'video_proxy')
+    ?? media.data?.assets.find((asset) => asset.kind === 'source')
+  const posterAsset = media.data?.assets.find((asset) => asset.kind === 'poster_frame')
+  const scenes = useQuery({
+    queryKey: ['scene-index', sceneIndexAsset?.id],
+    queryFn: () => api.get<SceneIndex>(
+      `/assets/${sceneIndexAsset?.id}/download?inline=true`,
+    ),
+    enabled: isVideo && !!sceneIndexAsset?.id,
+    staleTime: Infinity,
+  })
+  const faceTracks = useQuery({
+    queryKey: ['photo-faces', id],
+    queryFn: () => api.get<PhotoFaceOut[]>(`/media/${id}/faces`),
+    enabled: isVideo,
+    refetchInterval: 5000,
+  })
+  const reviews = useQuery({
+    queryKey: ['media-reviews', id],
+    queryFn: () => api.get<ReviewThreadOut[]>(`/reviews?media_file_id=${id}&limit=500`),
+  })
   // Peaks appear when ingest finishes — retry once the media flips to ready.
   useEffect(() => {
     if (media.data?.status === 'ready' && peaks.isError) void peaks.refetch()
@@ -63,6 +101,7 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
   const history = core.useEditorHistory()
   const { segments, dirty, commit } = history
   const [selected, setSelected] = useState<string | null>(null)
+  const [selectedFaceId, setSelectedFaceId] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
   const [timeMs, setTimeMs] = useState(initialTimeMs ?? 0)
   const [solo, setSolo] = useState<Set<string>>(new Set())
@@ -73,13 +112,22 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
     { mode: 'rename'; from: string } | { mode: 'new'; eid: string } | null
   >(null)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
+  const [hintDismissed, setHintDismissed] = useUiState('hint.segmentEditor', false)
 
   const waveRef = useRef<WaveformHandle>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
   const auditionEnd = useRef<number | null>(null)
   const baselineRev = useRef<string | null>(null)
   const lastTimePaint = useRef(0)
 
   const totalMs = peaks.data?.duration_ms ?? media.data?.duration_ms ?? 0
+  const selectedFace = (faceTracks.data ?? []).find(
+    (face) => face.observation.id === selectedFaceId,
+  )
+  const selectedFaceSamples = selectedFace
+    && Array.isArray(selectedFace.observation.meta.sampled_observations)
+    ? selectedFace.observation.meta.sampled_observations.length
+    : 0
 
   // ---------- shared viewport (null = whole file) ----------
 
@@ -122,6 +170,10 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
 
   const onTime = useCallback((seconds: number) => {
     const t = seconds * 1000
+    const video = videoRef.current
+    if (video && Math.abs(video.currentTime - seconds) > 0.2) {
+      video.currentTime = seconds
+    }
     const now = performance.now()
     if (now - lastTimePaint.current > 100) {
       lastTimePaint.current = now
@@ -157,7 +209,20 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
   const seekToMs = useCallback((ms: number) => {
     const clamped = Math.min(Math.max(ms, 0), totalRef.current)
     waveRef.current?.setTime(clamped / 1000)
+    if (videoRef.current) videoRef.current.currentTime = clamped / 1000
     setTimeMs(clamped)
+  }, [])
+
+  const onTransportState = useCallback((nextPlaying: boolean) => {
+    setPlaying(nextPlaying)
+    const video = videoRef.current
+    if (!video) return
+    if (nextPlaying) {
+      video.currentTime = waveRef.current?.getTime() ?? video.currentTime
+      void video.play().catch(() => undefined)
+    } else {
+      video.pause()
+    }
   }, [])
 
   // Deep links (?t=) can arrive while the editor is already mounted.
@@ -249,6 +314,10 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
           speaker_label: s.label,
           text: s.text ?? undefined,
           confidence: s.confidence ?? undefined,
+          overlap_status: s.overlap_status,
+          overlap_confidence: s.overlap_confidence ?? undefined,
+          channel_index: s.channel_index,
+          channel_label: s.channel_label,
         })),
         note: revisionNote?.trim() || 'editor save',
       }),
@@ -278,11 +347,30 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
       const t = (waveRef.current?.getTime() ?? 0) * 1000
       const target = eid ?? selected ?? core.segmentAt(segsRef.current, t)?.eid
       if (!target) return
+      // Pre-check so a rejected split surfaces feedback instead of silently no-oping.
+      if (!core.splitAt(segsRef.current, target, t)) {
+        showToast('info', "Can't split here — each side must be at least 60 ms.")
+        return
+      }
       commit((prev) => {
         const result = core.splitAt(prev, target, t)
         if (result) setSelected(result.right)
         return result?.segs ?? null
       })
+    },
+    [commit, selected],
+  )
+
+  const doMergeNext = useCallback(
+    (eid?: string) => {
+      const target = eid ?? selected
+      if (!target) return
+      // Pre-check so a rejected merge surfaces feedback instead of silently no-oping.
+      if (!core.mergeWithNext(segsRef.current, target)) {
+        showToast('info', 'No following segment from the same speaker to merge with.')
+        return
+      }
+      commit((prev) => core.mergeWithNext(prev, target))
     },
     [commit, selected],
   )
@@ -316,7 +404,7 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
     redo: history.redo,
     save: () => !save.isPending && dirty && save.mutate('editor save'),
     split: () => doSplit(),
-    mergeNext: () => selected && commit((prev) => core.mergeWithNext(prev, selected)),
+    mergeNext: () => doMergeNext(),
     addAtPlayhead: () => addSegmentAtPlayhead(),
     audition: () => audition(),
     deleteSelected: () => {
@@ -325,7 +413,6 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
       setSelected(null)
     },
     nudge: (edge, delta) => selected && commit((prev) => core.nudge(prev, selected, edge, delta, totalMs)),
-    seekBy: (s) => waveRef.current?.setTime(Math.max(0, waveRef.current.getTime() + s)),
     assignLabelIndex: (i) => selected && labels[i] && commit((prev) => core.setLabel(prev, selected, labels[i])),
     clearSelection: () => setSelected(null),
     zoomIn: () => zoomBy(1 / 1.6),
@@ -399,6 +486,28 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
         </div>
       </div>
 
+      {!hintDismissed && (
+        <div className="rounded-lg border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-xs text-sky-200">
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">New here? Three things to know</div>
+              <div className="mt-1 space-y-0.5 text-sky-200/80">
+                <div>① Click a block in the speaker rails to select it — edit its text and speaker below.</div>
+                <div>② Drag a block's edges to fix timing; drag the whole block to another rail to change who said it.</div>
+                <div>③ Press ? for every keyboard shortcut. Ctrl+S saves a revision.</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn shrink-0 border-sky-400/40 text-sky-200"
+              onClick={() => setHintDismissed(true)}
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
+
       {save.error && <ErrorNote error={save.error} />}
       {showHelp && (
         <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-md border border-edge bg-panel px-4 py-3 text-xs sm:grid-cols-5">
@@ -411,8 +520,59 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
         </div>
       )}
 
+      {isVideo && videoAsset ? (
+        <div className="overflow-hidden rounded-md border border-edge bg-black">
+          <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_16rem]">
+            <button
+              type="button"
+              className="group relative min-h-52 bg-black"
+              title={playing ? 'Pause synchronized playback' : 'Play synchronized video and audio'}
+              onClick={() => (
+                waveRef.current?.isPlaying()
+                  ? waveRef.current.pause()
+                  : waveRef.current?.play()
+              )}
+            >
+              <video
+                ref={videoRef}
+                className="mx-auto max-h-[48vh] w-full object-contain"
+                src={`${API_BASE}/assets/${videoAsset.id}/download?inline=true`}
+                poster={posterAsset
+                  ? `${API_BASE}/assets/${posterAsset.id}/download?inline=true`
+                  : undefined}
+                muted
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(event) => {
+                  event.currentTarget.currentTime = waveRef.current?.getTime() ?? timeMs / 1000
+                }}
+              />
+              <span className="pointer-events-none absolute bottom-3 left-3 rounded bg-black/70 px-2 py-1 text-[10px] text-zinc-300 opacity-80 group-hover:opacity-100">
+                {playing ? 'Click to pause' : 'Click to play'} · audio follows the waveform master
+              </span>
+            </button>
+            <div className="border-t border-edge bg-panel px-4 py-4 text-xs text-zinc-500 lg:border-l lg:border-t-0">
+              <div className="font-semibold text-zinc-200">Synchronized source monitor</div>
+              <p className="mt-2 leading-relaxed">
+                Video, waveform, speaker rails, transcript/caption cues, identity tracks,
+                scenes and annotations share this playhead and viewport.
+              </p>
+              <div className="mt-3 font-mono text-zinc-300">
+                {msToClock(timeMs)} / {msToClock(totalMs)}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* overview waveform + transport */}
       <div className="rounded-md border border-edge bg-panel p-3">
+        <div className="mb-2">
+          <div className="text-xs font-semibold text-zinc-200">Unified review timeline</div>
+          <div className="text-[10px] text-zinc-600">
+            Every lane follows the same source-media clock; select a transcript cue to edit it below.
+          </div>
+        </div>
         <Waveform
           ref={waveRef}
           mediaId={id}
@@ -422,13 +582,70 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
           colorOf={colorOf}
           onSelect={setSelected}
           onTime={onTime}
-          onPlayState={setPlaying}
+          onPlayState={onTransportState}
           initialTimeS={initialTimeMs != null ? initialTimeMs / 1000 : undefined}
           viewStartMs={viewStart}
           viewEndMs={viewEnd}
           totalMs={Math.max(totalMs, 1)}
           onViewportChange={setViewport}
         />
+        <UnifiedReviewTimeline
+          durationMs={Math.max(totalMs, 1)}
+          viewStartMs={viewStart}
+          viewEndMs={viewEnd}
+          playheadMs={timeMs}
+          segments={segments}
+          faces={faceTracks.data ?? []}
+          scenes={scenes.data?.entries ?? []}
+          reviews={reviews.data ?? []}
+          selectedFaceId={selectedFaceId}
+          onSeek={seekToMs}
+          onSelectFace={(observationId) => setSelectedFaceId(observationId)}
+          onSelectSegment={setSelected}
+          onViewportChange={setViewport}
+        />
+        {selectedFace ? (
+          <div className="mt-2 flex items-center gap-3 rounded border border-fuchsia-400/20 bg-fuchsia-400/5 p-2.5">
+            {selectedFace.crop_asset_id ? (
+              <img
+                className="h-14 w-14 rounded bg-black object-contain"
+                src={`${API_BASE}/assets/${selectedFace.crop_asset_id}/download?inline=true`}
+                alt=""
+              />
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-fuchsia-100">
+                {selectedFace.assigned_display_name ?? 'Anonymous face track'}
+              </div>
+              <div className="mt-0.5 text-[10px] text-zinc-500">
+                {msToClock(selectedFace.observation.start_ms ?? 0)}
+                {' – '}
+                {msToClock(selectedFace.observation.end_ms ?? selectedFace.observation.start_ms ?? 0)}
+                {' · '}
+                {selectedFaceSamples} sampled region{selectedFaceSamples === 1 ? '' : 's'}
+                {' · '}
+                {selectedFace.observation.quality_score == null
+                  ? 'quality not scored'
+                  : `${Math.round(selectedFace.observation.quality_score * 100)}% quality`}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[9px] text-zinc-600">
+                {selectedFace.observation.engine_id ?? 'unknown engine'}
+                {selectedFace.observation.engine_version
+                  ? ` @ ${selectedFace.observation.engine_version}`
+                  : ''}
+                {' · '}
+                {selectedFace.observation.id}
+              </div>
+            </div>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setSelectedFaceId(null)}
+            >
+              Close
+            </button>
+          </div>
+        ) : null}
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <button
             className="btn btn-accent w-20"
@@ -453,7 +670,7 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
             ) : null}
           </span>
           <span className="ml-auto text-[11px] text-zinc-600">
-            drag rail edges to retime · Ctrl+scroll to zoom · drag the bracket above to pan
+            drag rail edges to retime · scroll over rails or review lanes to zoom · drag the bracket above to pan
           </span>
         </div>
       </div>
@@ -554,9 +771,15 @@ export function SegmentEditor({ mediaId, initialTimeMs }: { mediaId: string; ini
             onNewLabel={promptNewLabel}
             onSetSpan={(eid, s, e) => commit((prev) => core.updateSpan(prev, eid, s, e, totalMs))}
             onSetText={(eid, text) => commit((prev) => core.setText(prev, eid, text))}
+            onSetOverlapStatus={(eid, status) => (
+              commit((prev) => core.setOverlapStatus(prev, eid, status))
+            )}
+            onAddOverlap={(eid, label) => (
+              commit((prev) => core.addOverlappingSpeaker(prev, eid, label))
+            )}
             onAudition={audition}
             onSplitAtPlayhead={doSplit}
-            onMergeNext={(eid) => commit((prev) => core.mergeWithNext(prev, eid))}
+            onMergeNext={doMergeNext}
             onDelete={(eid) => {
               commit((prev) => core.remove(prev, eid))
               setSelected(null)

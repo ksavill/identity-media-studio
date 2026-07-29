@@ -60,6 +60,9 @@ export function DropdownMenu({
 
   useEffect(() => {
     if (!open) return
+    const focusFrame = window.requestAnimationFrame(() => {
+      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus()
+    })
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return
@@ -74,12 +77,25 @@ export function DropdownMenu({
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
+      window.cancelAnimationFrame(focusFrame)
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }
   }, [open])
+
+  const moveFocus = (direction: 1 | -1) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitem"]:not([disabled])',
+    ) ?? [])]
+    if (!items.length) return
+    const current = items.indexOf(document.activeElement as HTMLElement)
+    const next = current < 0
+      ? (direction === 1 ? 0 : items.length - 1)
+      : (current + direction + items.length) % items.length
+    items[next].focus()
+  }
 
   return (
     <>
@@ -91,6 +107,12 @@ export function DropdownMenu({
         aria-expanded={open}
         aria-label={ariaLabel}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            setOpen(true)
+          }
+        }}
       >
         {label} <span aria-hidden="true" className={`transition-transform ${open ? 'rotate-180' : ''}`}>▾</span>
       </button>
@@ -99,6 +121,21 @@ export function DropdownMenu({
             <div
               ref={menuRef}
               role="menu"
+              aria-label={ariaLabel ?? 'Actions'}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  moveFocus(event.key === 'ArrowDown' ? 1 : -1)
+                } else if (event.key === 'Home' || event.key === 'End') {
+                  event.preventDefault()
+                  const items = [...(menuRef.current?.querySelectorAll<HTMLElement>(
+                    '[role="menuitem"]:not([disabled])',
+                  ) ?? [])]
+                  items[event.key === 'Home' ? 0 : items.length - 1]?.focus()
+                } else if (event.key === 'Tab') {
+                  setOpen(false)
+                }
+              }}
               className={`fixed z-[90] min-w-52 rounded-lg border border-edge bg-panel2 p-1.5 text-left shadow-xl ${menuClassName}`}
               style={{
                 right: pos.right,
@@ -146,9 +183,9 @@ export function MenuItem({
 }
 
 export function MenuHeading({ children }: { children: ReactNode }) {
-  return <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">{children}</div>
+  return <div role="presentation" className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">{children}</div>
 }
 
 export function MenuDivider() {
-  return <div className="my-1 border-t border-edge" />
+  return <div role="separator" className="my-1 border-t border-edge" />
 }

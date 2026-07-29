@@ -28,7 +28,12 @@ async def put_setting(
     settings: Settings = Depends(get_app_settings),
 ):
     try:
-        await settings_svc.set_setting(session, body.key, body.value)
+        await settings_svc.set_setting(
+            session,
+            body.key,
+            body.value,
+            settings=settings,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     if body.key in settings_svc.SECRET_KEYS:
@@ -53,7 +58,9 @@ async def put_processing_defaults(
     local = body.transcription_provider == "local"
     candidates = [engine for engine in registry.for_task(EngineTask.ASR) if engine.local == local]
     if not candidates:
-        raise HTTPException(400, f"no {body.transcription_provider} transcription engine registered")
+        raise HTTPException(
+            400, f"no {body.transcription_provider} transcription engine registered"
+        )
     await settings_svc.set_setting(
         session, "processing.diarization_provider", body.diarization_provider
     )

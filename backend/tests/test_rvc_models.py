@@ -1,21 +1,23 @@
 import asyncio
+import hashlib
+import io
 import json
 import time
+import zipfile
 
 import httpx
 import sqlalchemy as sa
 
 from studio.core.config import get_settings
 from studio.db.models import Asset, AuditEvent, VoiceProfile
+from studio.rvc_native.checkpoint import CheckpointInfo
 from studio.services import rvc_models
 from studio.storage import LocalStorage
 from tests.conftest import make_test_app, requires_db
 
 
 @requires_db
-async def test_rvc_model_upload_uses_only_content_addressed_storage(
-    session_factory, monkeypatch
-):
+async def test_rvc_model_upload_uses_only_content_addressed_storage(session_factory, monkeypatch):
     application = make_test_app()
     async with application.router.lifespan_context(application):
         transport = httpx.ASGITransport(app=application)
@@ -29,6 +31,14 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
 
             def slow_validate(*_args):
                 time.sleep(0.15)
+                return CheckpointInfo(
+                    version="v2",
+                    sample_rate=40_000,
+                    pitch_guidance=True,
+                    vocoder="HiFi-GAN",
+                    speakers=1,
+                    config=(),
+                )
 
             monkeypatch.setattr(rvc_models, "validate_model_files", slow_validate)
 
@@ -36,9 +46,6 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
                 "/api/v1/rvc/models",
                 data={
                     "name": "bad",
-                    "consent_type": "self",
-                    "consent_reference": "test consent",
-                    "attested_by": "Test Admin",
                 },
                 files={"model": ("bad.txt", b"not-a-model")},
             )
@@ -50,9 +57,6 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
                     data={
                         "name": "Uploaded voice",
                         "description": "Native upload test",
-                        "consent_type": "owned_content",
-                        "consent_reference": "test release 123",
-                        "attested_by": "Test Admin",
                     },
                     files={
                         "model": ("alice.pth", b"model-content"),
@@ -67,18 +71,67 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
             assert response.status_code == 201, response.text
             assert response.json()["engine_id"] == "rvc-native"
             assert response.json()["status"] == "ready"
+            profile_id = response.json()["id"]
+
+            exported = await client.get(f"/api/v1/voice-profiles/{profile_id}/export")
+            assert exported.status_code == 200, exported.text
+            assert exported.headers["content-type"] == "application/zip"
+            assert exported.headers["x-studio-rvc-bundle-schema"] == rvc_models.EXPORT_SCHEMA
+            assert (
+                hashlib.sha256(exported.content).hexdigest()
+                == exported.headers["x-studio-content-sha256"]
+            )
+            with zipfile.ZipFile(io.BytesIO(exported.content)) as bundle:
+                assert set(bundle.namelist()) == {
+                    "manifest.json",
+                    "model/model.pth",
+                    "index/model.index",
+                    "checksums.sha256",
+                    "README.txt",
+                }
+                assert bundle.read("model/model.pth") == b"model-content"
+                assert bundle.read("index/model.index") == b"index-content"
+                manifest = json.loads(bundle.read("manifest.json"))
+                assert manifest["schema"] == rvc_models.EXPORT_SCHEMA
+                assert manifest["compatibility"] == {
+                    "rvc_version": "v2",
+                    "sample_rate": 40_000,
+                    "pitch_guidance": True,
+                    "vocoder": "HiFi-GAN",
+                    "speaker_count": 1,
+                }
+                checksums = bundle.read("checksums.sha256").decode()
+                for member in (
+                    "manifest.json",
+                    "model/model.pth",
+                    "index/model.index",
+                    "README.txt",
+                ):
+                    expected = hashlib.sha256(bundle.read(member)).hexdigest()
+                    assert f"{expected}  {member}" in checksums
+                serialized = json.dumps(manifest)
+                assert "local://" not in serialized
+                assert "Programming" not in serialized
 
             duplicate = await client.post(
                 "/api/v1/rvc/models",
                 data={
                     "name": "Duplicate voice",
-                    "consent_type": "self",
-                    "consent_reference": "same model test",
-                    "attested_by": "Test Admin",
                 },
                 files={"model": ("duplicate.pth", b"model-content")},
             )
             assert duplicate.status_code == 409
+
+            reference_only = await client.post(
+                "/api/v1/voice-profiles",
+                json={"name": "Reference only", "description": ""},
+            )
+            assert reference_only.status_code == 201
+            unavailable = await client.get(
+                f"/api/v1/voice-profiles/{reference_only.json()['id']}/export"
+            )
+            assert unavailable.status_code == 409
+            assert "does not contain an exportable RVC model" in unavailable.text
 
     async with session_factory() as session:
         profile = (
@@ -87,11 +140,16 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
             )
         ).scalar_one()
         assets = (
-            await session.execute(sa.select(Asset).order_by(Asset.created_at))
-        ).scalars().all()
+            (await session.execute(sa.select(Asset).order_by(Asset.created_at))).scalars().all()
+        )
         audit = (
             await session.execute(
                 sa.select(AuditEvent).where(AuditEvent.action == "rvc_model_uploaded")
+            )
+        ).scalar_one()
+        export_audit = (
+            await session.execute(
+                sa.select(AuditEvent).where(AuditEvent.action == "rvc_model_exported")
             )
         ).scalar_one()
 
@@ -102,6 +160,8 @@ async def test_rvc_model_upload_uses_only_content_addressed_storage(
     assert all("original_name" in asset.meta for asset in assets)
     assert "Programming" not in json.dumps(profile.artifacts)
     assert audit.details["has_index"] is True
+    assert export_audit.details["has_index"] is True
+    assert export_audit.details["schema"] == rvc_models.EXPORT_SCHEMA
 
     storage = LocalStorage(get_settings().data_dir)
     assert storage.exists(profile.artifacts["rvc_model_uri"])

@@ -84,11 +84,7 @@ try:
     ) as f:
         config = json.load(f)
         precision = config["precision"]
-        if (
-            precision == "bf16"
-            and torch.cuda.is_available()
-            and torch.cuda.is_bf16_supported()
-        ):
+        if precision == "bf16" and torch.cuda.is_available() and torch.cuda.is_bf16_supported():
             train_dtype = torch.bfloat16
         elif precision == "fp16" and torch.cuda.is_available():
             train_dtype = torch.float16
@@ -168,14 +164,20 @@ def main():
     """
     Main function to start the training process.
     """
-    global training_file_path, last_loss_gen_all, smoothed_loss_gen_history, loss_gen_history, loss_disc_history, smoothed_loss_disc_history, overtrain_save_epoch, gpus
+    global \
+        training_file_path, \
+        last_loss_gen_all, \
+        smoothed_loss_gen_history, \
+        loss_gen_history, \
+        loss_disc_history, \
+        smoothed_loss_disc_history, \
+        overtrain_save_epoch, \
+        gpus
 
     os.environ["MASTER_ADDR"] = "localhost"
     os.environ["MASTER_PORT"] = str(randint(20000, 55555))
     # Check sample rate
-    wavs = glob.glob(
-        os.path.join(os.path.join(experiment_dir, "sliced_audios"), "*.wav")
-    )
+    wavs = glob.glob(os.path.join(os.path.join(experiment_dir, "sliced_audios"), "*.wav"))
     if wavs:
         _, sr = load_wav_to_torch(wavs[0])
         if sr != config.data.sample_rate:
@@ -275,9 +277,7 @@ def main():
         print("Removing files from the prior training attempt...")
 
         # Clean up unnecessary files
-        for root, dirs, files in os.walk(
-            os.path.join(now_dir, "logs", model_name), topdown=False
-        ):
+        for root, dirs, files in os.walk(os.path.join(now_dir, "logs", model_name), topdown=False):
             for name in files:
                 file_path = os.path.join(root, name)
                 file_name, file_extension = os.path.splitext(name)
@@ -402,9 +402,7 @@ def run(
     # Try to load speaker dim from latest checkpoint or pretrainG
     try:
         last_g = latest_checkpoint_path(experiment_dir, "G_*.pth")
-        chk_path = (
-            last_g if last_g else (pretrainG if pretrainG not in ("", "None") else None)
-        )
+        chk_path = last_g if last_g else (pretrainG if pretrainG not in ("", "None") else None)
 
         if chk_path:
             ckpt = torch.load(chk_path, map_location="cpu", weights_only=True)
@@ -504,9 +502,7 @@ def run(
             if rank == 0:
                 print(f"Loaded pretrained (G) '{pretrainG}'")
             try:
-                ckpt = torch.load(pretrainG, map_location="cpu", weights_only=True)[
-                    "model"
-                ]
+                ckpt = torch.load(pretrainG, map_location="cpu", weights_only=True)["model"]
                 if hasattr(net_g, "module"):
                     net_g.module.load_state_dict(ckpt)
                 else:
@@ -523,9 +519,7 @@ def run(
             if rank == 0:
                 print(f"Loaded pretrained (D) '{pretrainD}'")
             try:
-                ckpt = torch.load(pretrainD, map_location="cpu", weights_only=True)[
-                    "model"
-                ]
+                ckpt = torch.load(pretrainD, map_location="cpu", weights_only=True)["model"]
                 if hasattr(net_d, "module"):
                     net_d.module.load_state_dict(ckpt)
                 else:
@@ -640,7 +634,14 @@ def train_and_evaluate(
         cache (list): List to cache data in GPU memory.
         use_cpu (bool): Whether to use CPU for training.
     """
-    global global_step, lowest_value, loss_disc, consecutive_increases_gen, consecutive_increases_disc, smoothed_value_gen, smoothed_value_disc
+    global \
+        global_step, \
+        lowest_value, \
+        loss_disc, \
+        consecutive_increases_gen, \
+        consecutive_increases_disc, \
+        smoothed_value_gen, \
+        smoothed_value_disc
 
     if epoch == 1:
         lowest_value = {"step": 0, "value": float("inf"), "epoch": 0}
@@ -696,16 +697,10 @@ def train_and_evaluate(
                 sid,
             ) = info
 
-            with torch.amp.autocast(
-                device_type="cuda", enabled=use_amp, dtype=train_dtype
-            ):
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp, dtype=train_dtype):
                 # Forward pass
-                model_output = net_g(
-                    phone, phone_lengths, pitch, pitchf, spec, spec_lengths, sid
-                )
-                y_hat, ids_slice, x_mask, z_mask, (z, z_p, m_p, logs_p, m_q, logs_q) = (
-                    model_output
-                )
+                model_output = net_g(phone, phone_lengths, pitch, pitchf, spec, spec_lengths, sid)
+                y_hat, ids_slice, x_mask, z_mask, (z, z_p, m_p, logs_p, m_q, logs_q) = model_output
                 # slice of the original waveform to match a generate slice
                 if randomized:
                     wave = commons.slice_segments(
@@ -715,9 +710,7 @@ def train_and_evaluate(
                         dim=3,
                     )
             for _ in range(d_step_per_g_step):  # default x1
-                with torch.amp.autocast(
-                    device_type="cuda", enabled=use_amp, dtype=train_dtype
-                ):
+                with torch.amp.autocast(device_type="cuda", enabled=use_amp, dtype=train_dtype):
                     y_d_hat_r, y_d_hat_g, _, _ = net_d(wave, y_hat.detach())
                 loss_disc, _, _ = discriminator_loss(y_d_hat_r, y_d_hat_g)
                 # Discriminator backward and update
@@ -732,9 +725,7 @@ def train_and_evaluate(
                     grad_norm_d = commons.grad_norm(net_d.parameters())
                     optim_d.step()
 
-            with torch.amp.autocast(
-                device_type="cuda", enabled=use_amp, dtype=train_dtype
-            ):
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp, dtype=train_dtype):
                 # Generator backward and update
                 _, y_d_hat_g, fmap_r, fmap_g = net_d(wave, y_hat)
 
@@ -804,24 +795,12 @@ def train_and_evaluate(
                     / len(avg_losses["grad_d_50"]),
                     "grad_avg_50/norm_g": sum(avg_losses["grad_g_50"])
                     / len(avg_losses["grad_g_50"]),
-                    "loss_avg_50/d/adv": torch.mean(
-                        torch.stack(list(avg_losses["disc_loss_50"]))
-                    ),
-                    "loss_avg_50/g/adv": torch.mean(
-                        torch.stack(list(avg_losses["adv_loss_50"]))
-                    ),
-                    "loss_avg_50/g/fm": torch.mean(
-                        torch.stack(list(avg_losses["fm_loss_50"]))
-                    ),
-                    "loss_avg_50/g/kl": torch.mean(
-                        torch.stack(list(avg_losses["kl_loss_50"]))
-                    ),
-                    "loss_avg_50/g/mel": torch.mean(
-                        torch.stack(list(avg_losses["mel_loss_50"]))
-                    ),
-                    "loss_avg_50/g/total": torch.mean(
-                        torch.stack(list(avg_losses["gen_loss_50"]))
-                    ),
+                    "loss_avg_50/d/adv": torch.mean(torch.stack(list(avg_losses["disc_loss_50"]))),
+                    "loss_avg_50/g/adv": torch.mean(torch.stack(list(avg_losses["adv_loss_50"]))),
+                    "loss_avg_50/g/fm": torch.mean(torch.stack(list(avg_losses["fm_loss_50"]))),
+                    "loss_avg_50/g/kl": torch.mean(torch.stack(list(avg_losses["kl_loss_50"]))),
+                    "loss_avg_50/g/mel": torch.mean(torch.stack(list(avg_losses["mel_loss_50"]))),
+                    "loss_avg_50/g/total": torch.mean(torch.stack(list(avg_losses["gen_loss_50"]))),
                 }
                 summarize(
                     writer=writer,
@@ -889,9 +868,7 @@ def train_and_evaluate(
         }
 
         if epoch % save_every_epoch == 0:
-            with torch.amp.autocast(
-                device_type="cuda", enabled=use_amp, dtype=train_dtype
-            ):
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp, dtype=train_dtype):
                 with torch.no_grad():
                     if hasattr(net_g, "module"):
                         o, *_ = net_g.module.infer(*reference)
@@ -953,7 +930,9 @@ def train_and_evaluate(
                 consecutive_increases_gen += 1
             else:
                 consecutive_increases_gen = 0
-            overtrain_info = f"Smoothed loss_g {smoothed_value_gen:.3f} and loss_d {smoothed_value_disc:.3f}"
+            overtrain_info = (
+                f"Smoothed loss_g {smoothed_value_gen:.3f} and loss_d {smoothed_value_disc:.3f}"
+            )
             # Save the data in the JSON file if the epoch is divisible by save_every_epoch
             if epoch % save_every_epoch == 0:
                 save_to_json(
@@ -1003,9 +982,7 @@ def train_and_evaluate(
 
         if overtraining_detector:
             remaining_epochs_gen = overtraining_threshold - consecutive_increases_gen
-            remaining_epochs_disc = (
-                overtraining_threshold * 2 - consecutive_increases_disc
-            )
+            remaining_epochs_disc = overtraining_threshold * 2 - consecutive_increases_disc
             record = (
                 record
                 + f" | Number of epochs remaining for overtraining: g/total: {remaining_epochs_gen} d/total: {remaining_epochs_disc} | smoothed_loss_gen={smoothed_value_gen:.3f} | smoothed_loss_disc={smoothed_value_disc:.3f}"
@@ -1033,9 +1010,7 @@ def train_and_evaluate(
             )
             if custom_save_every_weights:
                 model_add.append(
-                    os.path.join(
-                        experiment_dir, f"{model_name}_{epoch}e_{global_step}s.pth"
-                    )
+                    os.path.join(experiment_dir, f"{model_name}_{epoch}e_{global_step}s.pth")
                 )
 
         # Check completion
@@ -1050,9 +1025,7 @@ def train_and_evaluate(
             )
             # Final model
             model_add.append(
-                os.path.join(
-                    experiment_dir, f"{model_name}_{epoch}e_{global_step}s.pth"
-                )
+                os.path.join(experiment_dir, f"{model_name}_{epoch}e_{global_step}s.pth")
             )
             done = True
 
@@ -1061,11 +1034,7 @@ def train_and_evaluate(
             os.remove(m)
 
         if model_add:
-            ckpt = (
-                net_g.module.state_dict()
-                if hasattr(net_g, "module")
-                else net_g.state_dict()
-            )
+            ckpt = net_g.module.state_dict() if hasattr(net_g, "module") else net_g.state_dict()
             for m in model_add:
                 if not os.path.exists(m):
                     extract_model(
@@ -1114,9 +1083,7 @@ def check_overtraining(smoothed_loss_history, threshold, epsilon=0.004):
     return True
 
 
-def update_exponential_moving_average(
-    smoothed_loss_history, new_value, smoothing=0.987
-):
+def update_exponential_moving_average(smoothed_loss_history, new_value, smoothing=0.987):
     """
     Updates the exponential moving average with a new value.
 
@@ -1126,9 +1093,7 @@ def update_exponential_moving_average(
         smoothing (float): Smoothing factor.
     """
     if smoothed_loss_history:
-        smoothed_value = (
-            smoothing * smoothed_loss_history[-1] + (1 - smoothing) * new_value
-        )
+        smoothed_value = smoothing * smoothed_loss_history[-1] + (1 - smoothing) * new_value
     else:
         smoothed_value = new_value
     smoothed_loss_history.append(smoothed_value)

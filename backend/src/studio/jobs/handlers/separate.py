@@ -26,6 +26,7 @@ async def _enqueue_followup(session, media: MediaFile, ctx: JobContext, params: 
         payload=payload,
         project_id=media.project_id,
         media_file_id=media.id,
+        internal_chain=True,
     )
 
 
@@ -39,7 +40,13 @@ async def handle_separate(ctx: JobContext) -> None:
         if media is None or master is None:
             raise RuntimeError("media not ingested (no master asset)")
         engine, secrets = await select_engine(
-            session, ctx.engines, EngineTask.SEPARATION, ctx.settings, params.get("engine")
+            session,
+            ctx.engines,
+            EngineTask.SEPARATION,
+            ctx.settings,
+            params.get("engine"),
+            project_id=ctx.job.project_id,
+            job_id=ctx.job.id,
         )
         phash = assets_svc.params_hash(engine.id, engine.version, params)
         cached = await assets_svc.find_cached(session, media_id, AssetKind.VOCAL_STEM, phash)
@@ -60,9 +67,7 @@ async def handle_separate(ctx: JobContext) -> None:
     assert isinstance(engine, SeparationEngine)
     await ctx.progress(0.1, f"separating with {engine.id}")
     master_path = ctx.storage.path_for(master.uri)
-    stems = await asyncio.to_thread(
-        engine.separate, master_path, ctx.work_dir, params, secrets
-    )
+    stems = await asyncio.to_thread(engine.separate, master_path, ctx.work_dir, params, secrets)
 
     # Separation engines run in a worker thread and cannot be interrupted safely.
     # This checkpoint prevents an externally canceled job from saving stems or

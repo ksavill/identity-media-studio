@@ -212,9 +212,7 @@ class NativeRvcRuntime:
             encoder = self._encoder()
             outputs = []
             for source, destination in pairs:
-                audio, source_rate = sf.read(
-                    str(source), dtype="float32", always_2d=True
-                )
+                audio, source_rate = sf.read(str(source), dtype="float32", always_2d=True)
                 mono = audio.mean(axis=1)
                 if mono.size == 0:
                     raise ValueError(f"source audio is empty: {source}")
@@ -244,6 +242,33 @@ class NativeRvcRuntime:
 
 _DEFAULT_RUNTIME: NativeRvcRuntime | None = None
 _DEFAULT_LOCK = threading.Lock()
+
+
+def default_runtime_cache_status() -> dict[str, int | bool | str | None]:
+    """Inspect the shared runtime cache without creating or warming it."""
+    with _DEFAULT_LOCK:
+        runtime = _DEFAULT_RUNTIME
+        if runtime is None:
+            return {
+                "loaded": False,
+                "entries": 0,
+                "capacity": 2,
+                "identity": None,
+            }
+        with runtime._lock:
+            return {
+                "loaded": bool(runtime._models),
+                "entries": len(runtime._models),
+                "capacity": runtime.max_cached_models,
+                "identity": runtime.config.device,
+            }
+
+
+def evict_default_runtime_cache() -> None:
+    """Release the shared model cache without changing its bounded policy."""
+    with _DEFAULT_LOCK:
+        if _DEFAULT_RUNTIME is not None:
+            _DEFAULT_RUNTIME.close()
 
 
 def default_runtime() -> NativeRvcRuntime:

@@ -6,7 +6,7 @@ runtime roots.
 
 Usage:
   uv run python -m studio.tools.import_rvc_voices <weights_dir> [--logs <logs_dir>]
-      [--consent self|written_consent|owned_content] [--by <name>]
+      [--by <name>]
 """
 
 import argparse
@@ -15,10 +15,9 @@ from pathlib import Path
 
 from studio.core.config import get_settings
 from studio.core.logging import configure_logging, get_logger
-from studio.db.models import ConsentType
 from studio.db.session import build_engine, build_session_factory
 from studio.services import rvc_models
-from studio.storage import LocalStorage
+from studio.storage import build_storage
 
 log = get_logger("studio.import_rvc")
 
@@ -35,9 +34,9 @@ def _find_index(name: str, weights_dir: Path, logs_dir: Path | None) -> Path | N
     return sorted(candidates, key=lambda p: ("added" not in p.name, -p.stat().st_size))[0]
 
 
-async def _import(weights_dir: Path, logs_dir: Path | None, consent: ConsentType, by: str) -> None:
+async def _import(weights_dir: Path, logs_dir: Path | None, by: str) -> None:
     settings = get_settings()
-    storage = LocalStorage(settings.data_dir)
+    storage = build_storage(settings)
     factory = build_session_factory(build_engine())
 
     pths = sorted(weights_dir.glob("*.pth"))
@@ -60,9 +59,6 @@ async def _import(weights_dir: Path, logs_dir: Path | None, consent: ConsentType
                     index_filename=index.name if index is not None else None,
                     profile_name=name,
                     description="Bulk-uploaded RVC voice",
-                    consent_type=consent,
-                    consent_reference=f"pre-existing model ({pth.name})",
-                    attested_by=by,
                     actor=by,
                 )
             except FileExistsError:
@@ -78,12 +74,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("weights_dir", type=Path)
     ap.add_argument("--logs", type=Path, default=None)
-    ap.add_argument("--consent", default="owned_content")
     ap.add_argument("--by", default="local-import")
     args = ap.parse_args()
-    asyncio.run(
-        _import(args.weights_dir, args.logs, ConsentType(args.consent), args.by)
-    )
+    asyncio.run(_import(args.weights_dir, args.logs, args.by))
 
 
 if __name__ == "__main__":

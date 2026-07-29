@@ -66,4 +66,7 @@ def test_parse_v3_transcript_and_file_uri(tmp_path):
     audio = tmp_path / "audio.wav"
     audio.touch()
     assert resolve_file_uri(audio.as_uri()) == audio.resolve()
-    assert resolve_file_uri("relative/audio.wav", tmp_path) == (tmp_path / "relative/audio.wav").resolve()
+    assert (
+        resolve_file_uri("relative/audio.wav", tmp_path)
+        == (tmp_path / "relative/audio.wav").resolve()
+    )

@@ -31,6 +31,7 @@ class TokenClaims:
     subject: uuid.UUID
     token_type: str
     expires_at: int
+    session_id: uuid.UUID | None = None
 
 
 def _b64(data: bytes) -> str:
@@ -38,7 +39,10 @@ def _b64(data: bytes) -> str:
 
 
 def _unb64(value: str) -> bytes:
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    decoded = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    if _b64(decoded) != value:
+        raise ValueError("non-canonical base64url encoding")
+    return decoded
 
 
 def hash_password(password: str) -> str:
@@ -85,12 +89,21 @@ def create_token(
     *,
     token_type: str = "access",
     lifetime_seconds: int | None = None,
+    session_id: uuid.UUID | None = None,
 ) -> str:
     now = int(time.time())
     lifetime = lifetime_seconds or settings.auth_token_expire_hours * 60 * 60
+    claims = {
+        "sub": str(subject),
+        "typ": token_type,
+        "iat": now,
+        "exp": now + lifetime,
+    }
+    if session_id is not None:
+        claims["sid"] = str(session_id)
     payload = _b64(
         json.dumps(
-            {"sub": str(subject), "typ": token_type, "iat": now, "exp": now + lifetime},
+            claims,
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
@@ -127,6 +140,7 @@ def decode_token(settings: Settings, token: str, *, token_type: str = "access") 
             subject=uuid.UUID(str(data["sub"])),
             token_type=str(data["typ"]),
             expires_at=expires_at,
+            session_id=uuid.UUID(str(data["sid"])) if data.get("sid") else None,
         )
     except AuthenticationError:
         raise

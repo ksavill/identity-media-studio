@@ -228,9 +228,7 @@ class SineGenerator(nn.Module):
         rad_values = (f0_values / self.sampling_rate) % 1
 
         # initial phase noise (no noise for fundamental component)
-        rand_ini = torch.rand(
-            f0_values.shape[0], f0_values.shape[2], device=f0_values.device
-        )
+        rand_ini = torch.rand(f0_values.shape[0], f0_values.shape[2], device=f0_values.device)
         rand_ini[:, 0] = 0
         rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
 
@@ -329,7 +327,6 @@ class RefineGANGenerator(nn.Module):
         self.downsample_blocks = nn.ModuleList([])
         self.df0 = []
         for i, u in enumerate(upsample_rates):
-
             new_size = int(size / upsample_rates[-i - 1])
             # T dimension factors for torchaudio.functional.resample
             self.df0.append([size, new_size])
@@ -379,9 +376,7 @@ class RefineGANGenerator(nn.Module):
 
             channels = new_channels
 
-        self.conv_post = weight_norm(
-            nn.Conv1d(channels, 1, 7, 1, padding=3, bias=False)
-        )
+        self.conv_post = weight_norm(nn.Conv1d(channels, 1, 7, 1, padding=3, bias=False))
         self.conv_post.apply(init_weights)
 
     def forward(self, mel: torch.Tensor, f0: torch.Tensor, g: torch.Tensor = None):

@@ -1,19 +1,20 @@
-"""Voice profiles (consent-gated) and replacement renders (PLAN.md §7/§8)."""
+"""Voice profiles and replacement renders."""
 
 import asyncio
 import shutil
 import tempfile
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
-from studio.api import schemas
+from studio.api import schemas, upload_safety
 from studio.api.deps import (
     AuthenticatedUser,
     get_app_settings,
@@ -27,7 +28,6 @@ from studio.db.models import (
     AssetKind,
     AuditEvent,
     CloneRender,
-    ConsentType,
     JobType,
     Lane,
     MediaFile,
@@ -36,6 +36,7 @@ from studio.db.models import (
     Speaker,
     VoiceProfile,
     VoiceProfileStatus,
+    VoiceTrainingSample,
 )
 from studio.engines.base import EngineTask
 from studio.engines.registry import EngineRegistry
@@ -43,8 +44,9 @@ from studio.jobs import queue
 from studio.media import ffmpeg
 from studio.rvc_native.status import runtime_status
 from studio.services import assets as assets_svc
-from studio.services import rvc_models, speaker_hub
-from studio.storage import LocalStorage
+from studio.services import identities as identities_svc
+from studio.services import rvc_models, speaker_hub, voice_training
+from studio.storage import Storage
 
 router = APIRouter(tags=["voices"], dependencies=[Depends(require_user)])
 
@@ -58,6 +60,57 @@ async def list_profiles(session: AsyncSession = Depends(get_session)):
         await session.execute(sa.select(VoiceProfile).order_by(VoiceProfile.created_at.desc()))
     ).scalars()
     return list(rows)
+
+
+@router.get("/voice-profiles/{profile_id}/export", response_class=FileResponse)
+async def export_voice_profile_model(
+    profile_id: uuid.UUID,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+):
+    profile = await session.get(VoiceProfile, profile_id)
+    if profile is None:
+        raise HTTPException(404, "voice profile not found")
+    destination = storage.tmp / f"rvc-export-{uuid.uuid4().hex}.zip"
+    try:
+        result = await rvc_models.export_model_bundle(
+            session,
+            storage,
+            profile=profile,
+            destination=destination,
+        )
+        session.add(
+            AuditEvent(
+                actor=actor.email,
+                action="rvc_model_exported",
+                entity_type="voice_profile",
+                entity_id=str(profile.id),
+                details={
+                    "schema": rvc_models.EXPORT_SCHEMA,
+                    "bundle_sha256": result["bundle_sha256"],
+                    "size_bytes": result["size_bytes"],
+                    "has_index": bool(profile.artifacts.get("rvc_index_uri")),
+                },
+            )
+        )
+        await session.commit()
+        return FileResponse(
+            destination,
+            media_type="application/zip",
+            filename=rvc_models.export_filename(profile.name),
+            headers={
+                "X-Studio-RVC-Bundle-Schema": rvc_models.EXPORT_SCHEMA,
+                "X-Studio-Content-SHA256": result["bundle_sha256"],
+            },
+            background=BackgroundTask(destination.unlink, missing_ok=True),
+        )
+    except rvc_models.RvcModelExportError as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(409, str(exc)) from None
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 @router.get("/rvc/status", response_model=schemas.RvcStatusOut)
@@ -77,7 +130,7 @@ async def rvc_status():
 
 async def _stage_upload(
     upload: UploadFile,
-    storage: LocalStorage,
+    storage: Storage,
     settings: Settings,
     label: str,
 ) -> Path:
@@ -95,6 +148,7 @@ async def _stage_upload(
             await asyncio.to_thread(out.close)
         if size == 0:
             raise HTTPException(400, f"{label} upload is empty")
+        await upload_safety.scan_staged_upload(tmp, settings)
         return tmp
     except Exception:
         await asyncio.to_thread(tmp.unlink, missing_ok=True)
@@ -105,14 +159,11 @@ async def _stage_upload(
 async def upload_rvc_model(
     model: UploadFile = File(...),
     name: str = Form(...),
-    consent_type: str = Form(...),
-    consent_reference: str = Form(...),
-    attested_by: str = Form(...),
     description: str = Form(""),
     index: UploadFile | None = File(None),
     actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
 ):
     if Path(model.filename or "").suffix.lower() != ".pth":
@@ -121,15 +172,6 @@ async def upload_rvc_model(
         raise HTTPException(400, "retrieval index must be an .index file")
     if not name.strip():
         raise HTTPException(400, "profile name is required")
-    if not consent_reference.strip() or not attested_by.strip():
-        raise HTTPException(400, "consent reference and attested-by are required")
-    try:
-        parsed_consent = ConsentType(consent_type)
-    except ValueError:
-        raise HTTPException(
-            400, f"consent.type must be one of {[c.value for c in ConsentType]}"
-        ) from None
-
     model_tmp: Path | None = None
     index_tmp: Path | None = None
     try:
@@ -145,9 +187,6 @@ async def upload_rvc_model(
             index_filename=index.filename if index is not None else None,
             profile_name=name,
             description=description,
-            consent_type=parsed_consent,
-            consent_reference=consent_reference,
-            attested_by=attested_by,
             actor=actor.email,
         )
     except RuntimeError as exc:
@@ -171,29 +210,24 @@ async def upload_rvc_model(
 
 @router.post("/voice-profiles", response_model=schemas.VoiceProfileOut, status_code=201)
 async def create_profile(
-    body: schemas.VoiceProfileCreate, session: AsyncSession = Depends(get_session)
+    body: schemas.VoiceProfileCreate,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
 ):
-    try:
-        consent_type = ConsentType(body.consent.type)
-    except ValueError:
-        raise HTTPException(
-            400, f"consent.type must be one of {[c.value for c in ConsentType]}"
-        ) from None
     profile = VoiceProfile(
         name=body.name.strip(),
         description=body.description,
-        consent_type=consent_type,
-        consent_reference=body.consent.reference,
-        consent_attested_by=body.consent.attested_by,
-        consent_attested_at=datetime.now(UTC),
     )
     session.add(profile)
+    await session.flush()
+    await identities_svc.create_voice_reference(session, profile, actor=actor.email)
     session.add(
         AuditEvent(
+            actor=actor.email,
             action="voice_profile_created",
             entity_type="voice_profile",
             entity_id=str(profile.id),
-            details={"name": profile.name, "consent_type": consent_type.value},
+            details={"name": profile.name},
         )
     )
     try:
@@ -207,27 +241,28 @@ class FromSpeakerIn(schemas.VoiceProfileCreate):
     global_speaker_id: uuid.UUID
 
 
-@router.post("/voice-profiles/from-speaker", response_model=schemas.VoiceProfileOut, status_code=201)
+@router.post(
+    "/voice-profiles/from-speaker", response_model=schemas.VoiceProfileOut, status_code=201
+)
 async def create_profile_from_speaker(
     body: FromSpeakerIn,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
 ):
     """One-click enrollment: the global speaker's best segments become the reference."""
-    try:
-        consent_type = ConsentType(body.consent.type)
-    except ValueError:
-        raise HTTPException(
-            400, f"consent.type must be one of {[c.value for c in ConsentType]}"
-        ) from None
     existing = (
-        await session.execute(
-            sa.select(VoiceProfile).where(
-                VoiceProfile.global_speaker_id == body.global_speaker_id,
-                VoiceProfile.status != VoiceProfileStatus.DISABLED,
+        (
+            await session.execute(
+                sa.select(VoiceProfile).where(
+                    VoiceProfile.global_speaker_id == body.global_speaker_id,
+                    VoiceProfile.status != VoiceProfileStatus.DISABLED,
+                )
             )
         )
-    ).scalars().first()
+        .scalars()
+        .first()
+    )
     if existing is not None:
         raise HTTPException(
             409,
@@ -242,10 +277,8 @@ async def create_profile_from_speaker(
             global_id=body.global_speaker_id,
             name=body.name,
             description=body.description,
-            consent_type=consent_type,
-            consent_reference=body.consent.reference,
-            consent_attested_by=body.consent.attested_by,
             work_dir=work_dir,
+            actor=actor.email,
         )
         await session.commit()
         return profile
@@ -263,8 +296,9 @@ async def create_profile_from_speaker(
 async def upload_reference(
     profile_id: uuid.UUID,
     file: UploadFile,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
 ):
     profile = await session.get(VoiceProfile, profile_id)
@@ -284,6 +318,7 @@ async def upload_reference(
                 await asyncio.to_thread(out.write, chunk)
         finally:
             await asyncio.to_thread(out.close)
+        await upload_safety.scan_staged_upload(tmp, settings)
         try:
             probe = await ffmpeg.probe(tmp)
         except ffmpeg.FfmpegError:
@@ -318,8 +353,13 @@ async def upload_reference(
             raise HTTPException(404, "voice profile was removed during upload")
         profile.reference_asset_ids = [str(asset.id)]
         profile.status = VoiceProfileStatus.READY
+        observation = await identities_svc.create_voice_reference(
+            session, profile, actor=actor.email
+        )
+        observation.asset_id = asset.id
         session.add(
             AuditEvent(
+                actor=actor.email,
                 action="voice_profile_enrolled",
                 entity_type="voice_profile",
                 entity_id=str(profile.id),
@@ -337,10 +377,162 @@ class TrainIn(BaseModel):
     params: dict = {}
 
 
+class ScanIn(BaseModel):
+    """Scoring options. `then_train` chains GPU training automatically when the
+    auto-selected clips meet the training minimum — curation stays optional."""
+
+    then_train: bool = False
+
+
+def _training_sample_out(sample: VoiceTrainingSample) -> schemas.VoiceTrainingSampleOut:
+    snapshot = dict(sample.snapshot or {})
+    return schemas.VoiceTrainingSampleOut.model_validate(
+        {
+            **{
+                column.name: getattr(sample, column.name)
+                for column in VoiceTrainingSample.__table__.columns
+            },
+            "media_name": snapshot.get("media_name"),
+            "speaker_label": snapshot.get("speaker_label"),
+            "selected": voice_training.is_selected(sample),
+        }
+    )
+
+
+@router.get(
+    "/voice-profiles/{profile_id}/training-data",
+    response_model=schemas.VoiceTrainingDataOut,
+)
+async def get_training_data(
+    profile_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    profile = await session.get(VoiceProfile, profile_id)
+    if profile is None:
+        raise HTTPException(404, "voice profile not found")
+    if profile.global_speaker_id is None:
+        raise HTTPException(409, "voice profile has no linked speaker")
+    samples, summary = await voice_training.list_training_data(session, profile.id)
+    return schemas.VoiceTrainingDataOut(
+        profile_id=profile.id,
+        global_speaker_id=profile.global_speaker_id,
+        summary=summary,
+        samples=[_training_sample_out(sample) for sample in samples],
+    )
+
+
+@router.post(
+    "/voice-profiles/{profile_id}/training-data/scan",
+    response_model=schemas.JobOut,
+    status_code=201,
+)
+async def scan_training_data(
+    profile_id: uuid.UUID,
+    body: ScanIn | None = None,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
+    profile = await session.get(VoiceProfile, profile_id)
+    if profile is None:
+        raise HTTPException(404, "voice profile not found")
+    if profile.global_speaker_id is None:
+        raise HTTPException(409, "voice profile has no linked speaker")
+    then_train = bool(body and body.then_train)
+    job = await queue.enqueue(
+        session,
+        type=JobType.ANALYZE_VOICE_TRAINING_DATA,
+        lane=Lane.CPU,
+        payload={
+            "voice_profile_id": str(profile.id),
+            "global_speaker_id": str(profile.global_speaker_id),
+            "scorer_version": voice_training.SCORER_VERSION,
+            "then_train": then_train,
+            "requested_by": actor.email,
+        },
+    )
+    session.add(
+        AuditEvent(
+            actor=actor.email,
+            action="voice_training_data_scan_requested",
+            entity_type="voice_profile",
+            entity_id=str(profile.id),
+            details={
+                "job_id": str(job.id),
+                "global_speaker_id": str(profile.global_speaker_id),
+                "scorer_version": voice_training.SCORER_VERSION,
+                "then_train": then_train,
+            },
+        )
+    )
+    await session.commit()
+    return job
+
+
+@router.patch(
+    "/voice-profiles/{profile_id}/training-data/{sample_id}",
+    response_model=schemas.VoiceTrainingSampleOut,
+)
+async def curate_training_sample(
+    profile_id: uuid.UUID,
+    sample_id: uuid.UUID,
+    body: schemas.VoiceTrainingCurationIn,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
+    sample = await session.get(VoiceTrainingSample, sample_id)
+    if sample is None or sample.voice_profile_id != profile_id:
+        raise HTTPException(404, "voice training sample not found")
+    try:
+        await voice_training.curate_sample(
+            session,
+            sample,
+            selection=body.selection,
+            note=body.note,
+            actor=actor.email,
+        )
+    except voice_training.VoiceTrainingError as exc:
+        raise HTTPException(409, str(exc)) from None
+    await session.commit()
+    await session.refresh(sample)
+    return _training_sample_out(sample)
+
+
+@router.post(
+    "/voice-profiles/{profile_id}/training-data/reference",
+    response_model=schemas.JobOut,
+    status_code=201,
+)
+async def build_curated_reference(
+    profile_id: uuid.UUID,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
+    profile = await session.get(VoiceProfile, profile_id)
+    if profile is None:
+        raise HTTPException(404, "voice profile not found")
+    try:
+        plan = await voice_training.build_plan(session, profile.id, purpose="reference")
+    except voice_training.VoiceTrainingError as exc:
+        raise HTTPException(409, str(exc)) from None
+    job = await queue.enqueue(
+        session,
+        type=JobType.BUILD_VOICE_REFERENCE,
+        lane=Lane.CPU,
+        payload={
+            "voice_profile_id": str(profile.id),
+            "global_speaker_id": str(profile.global_speaker_id),
+            "training_plan": plan,
+        },
+    )
+    await session.commit()
+    return job
+
+
 @router.post("/voice-profiles/{profile_id}/train", response_model=schemas.JobOut, status_code=201)
 async def train_profile(
     profile_id: uuid.UUID,
     body: TrainIn,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ):
     """Train a per-voice RVC model from a global speaker's segments (GPU job).
@@ -354,6 +546,20 @@ async def train_profile(
             400,
             "no training source: pass global_speaker_id or enroll this profile from a speaker",
         )
+    if profile.global_speaker_id != global_speaker_id:
+        raise HTTPException(
+            409,
+            "training source differs from the profile's curated speaker; create or relink the "
+            "profile before training",
+        )
+    try:
+        training_plan = await voice_training.build_plan(
+            session,
+            profile.id,
+            purpose="training",
+        )
+    except voice_training.VoiceTrainingError as exc:
+        raise HTTPException(409, str(exc)) from None
     job = await queue.enqueue(
         session,
         type=JobType.TRAIN_VOICE,
@@ -362,6 +568,7 @@ async def train_profile(
             "voice_profile_id": str(profile_id),
             "global_speaker_id": str(global_speaker_id),
             "params": body.params,
+            "training_plan": training_plan,
         },
     )
     await session.commit()
@@ -369,7 +576,11 @@ async def train_profile(
 
 
 @router.post("/voice-profiles/{profile_id}/enable", response_model=schemas.VoiceProfileOut)
-async def enable_profile(profile_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
+async def enable_profile(
+    profile_id: uuid.UUID,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
     """Bring a disabled profile back: ready if it has a reference or model, else enrolling."""
     profile = await session.get(VoiceProfile, profile_id)
     if profile is None:
@@ -380,6 +591,7 @@ async def enable_profile(profile_id: uuid.UUID, session: AsyncSession = Depends(
     profile.status = VoiceProfileStatus.READY if has_material else VoiceProfileStatus.ENROLLING
     session.add(
         AuditEvent(
+            actor=actor.email,
             action="voice_profile_enabled",
             entity_type="voice_profile",
             entity_id=str(profile.id),
@@ -419,13 +631,18 @@ async def profile_renders(profile_id: uuid.UUID, session: AsyncSession = Depends
 
 
 @router.delete("/voice-profiles/{profile_id}", response_model=schemas.VoiceProfileOut)
-async def disable_profile(profile_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
+async def disable_profile(
+    profile_id: uuid.UUID,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
     profile = await session.get(VoiceProfile, profile_id)
     if profile is None:
         raise HTTPException(404, "voice profile not found")
     profile.status = VoiceProfileStatus.DISABLED
     session.add(
         AuditEvent(
+            actor=actor.email,
             action="voice_profile_disabled",
             entity_type="voice_profile",
             entity_id=str(profile.id),
@@ -440,6 +657,7 @@ async def disable_profile(profile_id: uuid.UUID, session: AsyncSession = Depends
 async def replace_voice(
     media_id: uuid.UUID,
     body: schemas.ReplaceRequest,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     registry: EngineRegistry = Depends(get_registry),
 ):
@@ -473,7 +691,9 @@ async def replace_voice(
             "voice profile needs a trained or imported RVC model before it can be used",
         )
 
+    render_id = uuid.uuid4()
     render = CloneRender(
+        id=render_id,
         media_file_id=media.id,
         revision_id=media.current_revision_id,
         target_speaker_id=speaker.id,
@@ -482,7 +702,7 @@ async def replace_voice(
     )
     session.add(render)
     await session.flush()
-    await queue.enqueue(
+    job = await queue.enqueue(
         session,
         type=JobType.REPLACE_VOICE,
         lane=Lane.GPU,
@@ -490,6 +710,7 @@ async def replace_voice(
         project_id=media.project_id,
         media_file_id=media.id,
     )
+    render.job_id = job.id
     await session.commit()
     return render
 

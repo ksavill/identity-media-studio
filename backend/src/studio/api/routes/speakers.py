@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +14,11 @@ from starlette.responses import FileResponse
 
 from studio import events
 from studio.api import schemas
-from studio.api.deps import get_session, get_storage, require_user
+from studio.api.deps import AuthenticatedUser, get_session, get_storage, require_user
 from studio.db.models import (
     Asset,
     AssetKind,
+    AuditEvent,
     GlobalSpeaker,
     JobType,
     Lane,
@@ -28,9 +29,10 @@ from studio.db.models import (
 from studio.jobs import queue
 from studio.media import dsp
 from studio.services import assets as assets_svc
+from studio.services import identities as identities_svc
 from studio.services import segments as segments_svc
-from studio.services import speaker_hub
-from studio.storage import LocalStorage
+from studio.services import similarity_search, speaker_hub
+from studio.storage import Storage
 
 router = APIRouter(tags=["speakers"], dependencies=[Depends(require_user)])
 
@@ -165,7 +167,7 @@ async def _speaker_audio_download(
     speaker_id: uuid.UUID,
     segment_id: uuid.UUID | None,
     session: AsyncSession,
-    storage: LocalStorage,
+    storage: Storage,
 ) -> FileResponse:
     speaker = await session.get(Speaker, speaker_id)
     if speaker is None:
@@ -222,7 +224,7 @@ async def _speaker_audio_download(
 async def export_project_speaker_audio(
     speaker_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
 ):
     """Download every current segment for this file-local speaker as one WAV."""
     return await _speaker_audio_download(speaker_id, None, session, storage)
@@ -233,7 +235,7 @@ async def export_project_speaker_segment_audio(
     speaker_id: uuid.UUID,
     segment_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
 ):
     """Download one current-revision speaker segment as a WAV."""
     return await _speaker_audio_download(speaker_id, segment_id, session, storage)
@@ -259,23 +261,102 @@ async def speaker_sample(
 
 
 @router.get("/speakers/{speaker_id}/candidates", response_model=list[schemas.SpeakerCandidateOut])
-async def speaker_candidates(
-    speaker_id: uuid.UUID, session: AsyncSession = Depends(get_session)
-):
+async def speaker_candidates(speaker_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
     if await session.get(Speaker, speaker_id) is None:
         raise HTTPException(404, "speaker not found")
     return await speaker_hub.speaker_candidates(session, speaker_id)
+
+
+@router.get(
+    "/speakers/{speaker_id}/similar-appearances",
+    response_model=list[schemas.VoiceAppearanceSimilarityOut],
+)
+async def similar_voice_appearances(
+    speaker_id: uuid.UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    max_distance: float = Query(default=0.6, ge=0, le=2),
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
+    speaker = await session.get(Speaker, speaker_id)
+    if speaker is None:
+        raise HTTPException(404, "speaker not found")
+    try:
+        rows, visibility_filtered = (
+            await similarity_search.similar_voice_appearances(
+                session,
+                speaker,
+                actor=actor.email,
+                actor_role=actor.role,
+                limit=limit,
+                max_distance=max_distance,
+            )
+        )
+    except similarity_search.SimilarityEvidenceUnavailable as exc:
+        raise HTTPException(404, str(exc)) from None
+    session.add(
+        AuditEvent(
+            actor=actor.email,
+            action="identity_voice_similarity_viewed",
+            entity_type="speaker",
+            entity_id=str(speaker.id),
+            details={
+                "project_id": str(speaker.project_id),
+                "result_count": len(rows),
+                "visibility_filtered_count": visibility_filtered,
+                "max_distance": max_distance,
+                "provider_ids": sorted(
+                    {
+                        str(provider_id)
+                        for row in rows
+                        for provider_id in (
+                            row["provider_id"],
+                            row["candidate_provider_id"],
+                        )
+                    }
+                ),
+                "evaluation_run_ids": sorted(
+                    {
+                        str(evaluation_id)
+                        for row in rows
+                        for evaluation_id in (
+                            row["evaluation_run_id"],
+                            row["candidate_evaluation_run_id"],
+                        )
+                    }
+                ),
+                "route_decision_ids": sorted(
+                    {
+                        str(route_id)
+                        for row in rows
+                        for route_id in (
+                            row["source_route_decision_id"],
+                            row["candidate_route_decision_id"],
+                        )
+                    }
+                ),
+            },
+        )
+    )
+    await session.commit()
+    return rows
 
 
 @router.post("/speakers/{speaker_id}/link", response_model=schemas.SpeakerOut)
 async def link_speaker(
     speaker_id: uuid.UUID,
     body: schemas.SpeakerLinkIn,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ):
     """Manually set (or clear, with null) this speaker's global identity."""
     try:
-        speaker = await speaker_hub.link_speaker(session, speaker_id, body.global_speaker_id)
+        speaker = await speaker_hub.link_speaker(
+            session,
+            speaker_id,
+            body.global_speaker_id,
+            actor=actor.email,
+        )
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from None
     await session.commit()
@@ -290,11 +371,17 @@ async def link_speaker(
 async def promote_speaker_to_global(
     speaker_id: uuid.UUID,
     body: schemas.PromoteGlobalIn,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ):
     """Create a new global identity from this file-local speaker."""
     try:
-        fresh = await speaker_hub.promote_speaker_to_global(session, speaker_id, body.name)
+        fresh = await speaker_hub.promote_speaker_to_global(
+            session,
+            speaker_id,
+            body.name,
+            actor=actor.email,
+        )
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from None
     await session.commit()
@@ -307,9 +394,7 @@ async def global_speakers(session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/global-speakers/{global_id}/sample", response_model=schemas.SpeakerSampleOut)
-async def global_speaker_sample(
-    global_id: uuid.UUID, session: AsyncSession = Depends(get_session)
-):
+async def global_speaker_sample(global_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
     if await session.get(GlobalSpeaker, global_id) is None:
         raise HTTPException(404, "global speaker not found")
     sample = await speaker_hub.best_sample_for_global(session, global_id)
@@ -332,6 +417,7 @@ async def similar_global_speakers(
 async def patch_global_speaker(
     global_id: uuid.UUID,
     body: schemas.GlobalSpeakerPatch,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ):
     g = await session.get(GlobalSpeaker, global_id)
@@ -341,6 +427,16 @@ async def patch_global_speaker(
         g.name = body.name.strip()
     if body.notes is not None:
         g.notes = body.notes
+    await identities_svc.sync_global_identity_text(session, g)
+    session.add(
+        AuditEvent(
+            actor=actor.email,
+            action="global_speaker_updated",
+            entity_type="global_speaker",
+            entity_id=str(g.id),
+            details={"fields": sorted(body.model_dump(exclude_unset=True))},
+        )
+    )
     await events.emit(session, "speakers", global_speaker_id=str(g.id))
     await session.commit()
     return g
@@ -357,9 +453,7 @@ async def global_speaker_appearances(
 
 
 @router.post("/global-speakers/{global_id}/export", response_model=schemas.JobOut, status_code=201)
-async def export_global_speaker(
-    global_id: uuid.UUID, session: AsyncSession = Depends(get_session)
-):
+async def export_global_speaker(global_id: uuid.UUID, session: AsyncSession = Depends(get_session)):
     """V2 parity: this speaker's audio concatenated across every file they appear in."""
     g = await session.get(GlobalSpeaker, global_id)
     if g is None:
@@ -394,10 +488,18 @@ async def global_speaker_exports(
 
 @router.post("/global-speakers/{global_id}/merge", response_model=schemas.GlobalSpeakerOut)
 async def merge_global_speakers(
-    global_id: uuid.UUID, body: MergeIn, session: AsyncSession = Depends(get_session)
+    global_id: uuid.UUID,
+    body: MergeIn,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
 ):
     try:
-        kept = await speaker_hub.merge(session, global_id, body.absorb_id)
+        kept = await speaker_hub.merge(
+            session,
+            global_id,
+            body.absorb_id,
+            actor=actor.email,
+        )
     except KeyError:
         raise HTTPException(404, "global speaker not found") from None
     except ValueError as exc:
@@ -408,10 +510,18 @@ async def merge_global_speakers(
 
 @router.post("/global-speakers/{global_id}/split", response_model=schemas.GlobalSpeakerOut)
 async def split_global_speaker(
-    global_id: uuid.UUID, body: SplitIn, session: AsyncSession = Depends(get_session)
+    global_id: uuid.UUID,
+    body: SplitIn,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
 ):
     try:
-        fresh = await speaker_hub.split(session, global_id, body.speaker_id)
+        fresh = await speaker_hub.split(
+            session,
+            global_id,
+            body.speaker_id,
+            actor=actor.email,
+        )
     except KeyError:
         raise HTTPException(404, "not found") from None
     except ValueError as exc:

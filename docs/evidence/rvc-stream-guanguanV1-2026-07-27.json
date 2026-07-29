@@ -1,0 +1,43 @@
+{
+  "schema": "identity-media-studio.rvc-stream-qualification.v1",
+  "passed": true,
+  "qualification_context": {
+    "generated_at": "2026-07-27T16:34:24.428312+00:00",
+    "model_label": "guanguanV1",
+    "model_sha256": "5a4920ef7b8c28be41dbd3afe2bd8cc852bccc5da82ac0590afb2a160ca81bb2",
+    "index_sha256": "d04454f009988ad7e3d830d3d8870b3d107978738e2e3b10bd415038ed882cac",
+    "input_sha256": "a77e2c928ff633d5b11c485447854ae17ec70b8daa80e08e25e5393f9706ba3d",
+    "deployment": {
+      "service": "studio-v4-worker-1",
+      "image_id": "sha256:ae9579a285317bc8533d0abf6516c63232fae75993e09e5e585abb7cb858bc61"
+    }
+  },
+  "summary": {
+    "sample_rate": 48000,
+    "block_ms": 250,
+    "block_count": 25,
+    "audio_seconds": 6.25,
+    "load_seconds": 24.354271,
+    "p50_block_ms": 71.173,
+    "p95_block_ms": 89.095,
+    "p95_block_rtf": 0.356379,
+    "late_block_fraction": 0.0,
+    "maximum_boundary_jump": 0.00210571,
+    "p95_boundary_jump": 0.0017807,
+    "output_rms": 0.01077606,
+    "output_peak": 0.07952881,
+    "clipped_fraction": 0.0
+  },
+  "thresholds": {
+    "max_p95_block_rtf": 1.0,
+    "max_late_block_fraction": 0.05,
+    "max_boundary_jump": 0.5,
+    "min_output_rms": 0.001
+  },
+  "issues": [],
+  "limitations": [
+    "This exercises the managed SOLA sidecar but not browser capture, playback, or network RTT.",
+    "The production GPU coordinator intentionally admits one GPU owner at a time.",
+    "Voice quality, intelligibility, and speaker similarity are evaluated separately."
+  ]
+}

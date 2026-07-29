@@ -39,9 +39,7 @@ def convert_pad_shape(pad_shape):
     return pad_shape
 
 
-def slice_segments(
-    x: torch.Tensor, ids_str: torch.Tensor, segment_size: int = 4, dim: int = 2
-):
+def slice_segments(x: torch.Tensor, ids_str: torch.Tensor, segment_size: int = 4, dim: int = 2):
     """
     Slice segments from a tensor, handling tensors with different numbers of dimensions.
 

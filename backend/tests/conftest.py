@@ -32,11 +32,18 @@ from studio.jobs import queue as job_queue
 from studio.jobs.context import JobContext
 from studio.storage import LocalStorage
 from tests.stub_engines import (
+    StubAlignment,
     StubAsr,
+    StubAudioEvents,
     StubDiarization,
     StubEmbedding,
+    StubFaceDetection,
+    StubFaceReplacement,
+    StubFaceTracking,
     StubFused,
+    StubSemanticEmbedding,
     StubSeparation,
+    StubTranslation,
     StubVc,
 )
 
@@ -115,9 +122,16 @@ def build_test_registry() -> EngineRegistry:
         StubSeparation(),
         StubDiarization(),
         StubAsr(),
+        StubAlignment(),
+        StubAudioEvents(),
+        StubTranslation(),
         StubFused(),
         StubEmbedding(),
+        StubSemanticEmbedding(),
         StubVc(),
+        StubFaceDetection(),
+        StubFaceTracking(),
+        StubFaceReplacement(),
     ):
         registry.register(engine)
     return registry
@@ -160,6 +174,28 @@ def wav_factory(tmp_path):
     return _make
 
 
+@pytest.fixture
+async def api(session_factory):
+    """Admin-authenticated API client and application, shared across test modules.
+
+    Yields ``(client, application)``. Modules that need a different shape (or a
+    differently-authenticated client) define their own ``api`` fixture, which overrides
+    this one locally.
+    """
+    import httpx
+
+    application = make_test_app()
+    async with application.router.lifespan_context(application):
+        transport = httpx.ASGITransport(app=application)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            login = await client.post(
+                "/api/v1/auth/login",
+                json={"email": "admin@studio.test", "password": "test-admin-password"},
+            )
+            assert login.status_code == 200, login.text
+            yield client, application
+
+
 async def drain_jobs(session_factory, storage, registry, settings, *, max_jobs: int = 50) -> int:
     """Inline worker: run queued jobs to completion; failures raise."""
     from studio.jobs.handlers import HANDLERS
@@ -191,6 +227,15 @@ async def drain_jobs(session_factory, storage, registry, settings, *, max_jobs: 
             raise
         async with session_factory() as session:
             await job_queue.complete(session, job.id)
+            from studio.services import provider_routing
+
+            await provider_routing.record_job_usage(
+                session,
+                job_id=job.id,
+                success=True,
+                error_code=None,
+                latency_ms=0,
+            )
         ran += 1
     return ran
 

@@ -10,10 +10,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from studio.api import schemas
-from studio.api.deps import get_session, require_user
+from studio.api.deps import AuthenticatedUser, get_session, require_user
 from studio.db.models import MediaFile, SegmentRevision, SegmentSource
 from studio.engines.base import SegmentDraft
+from studio.services import caption_qa, overlap_diarization, transcription_qa
 from studio.services import segments as segments_svc
+from studio.services.word_alignment import word_drafts_from_json
 
 router = APIRouter(tags=["segments"], dependencies=[Depends(require_user)])
 
@@ -28,6 +30,13 @@ class TranscriptRow(TypedDict):
     global_speaker_id: str | None
     global_speaker_name: str | None
     text: str
+    diarization_confidence: float | None
+    transcription_confidence: float | None
+    overlap_status: str
+    overlap_confidence: float | None
+    channel_index: int | None
+    channel_label: str | None
+    words: list[dict]
 
 
 def _subtitle_time(milliseconds: int, separator: str = ",") -> str:
@@ -88,6 +97,7 @@ async def export_current_transcript(
     if revision is None or not transcript_segments:
         raise HTTPException(404, "no transcript is available in the current revision")
 
+    overlap_report = overlap_diarization.overlap_qa_report(segments)
     rows: list[TranscriptRow] = []
     for segment in transcript_segments:
         speaker = segment.speaker
@@ -109,9 +119,20 @@ async def export_current_transcript(
                     else None
                 ),
                 "text": text,
+                "diarization_confidence": segment.confidence,
+                "transcription_confidence": segment.transcription_confidence,
+                "overlap_status": segment.overlap_status,
+                "overlap_confidence": segment.overlap_confidence,
+                "channel_index": segment.channel_index,
+                "channel_label": segment.channel_label,
+                "words": list(segment.words or []),
             }
         )
 
+    qa = caption_qa.evaluate_caption_cues(transcript_segments)
+    transcription_report = transcription_qa.evaluate_transcription_confidence(
+        transcript_segments
+    )
     if format_ == "json":
         content = json.dumps(
             {
@@ -120,6 +141,9 @@ async def export_current_transcript(
                 "revision_id": str(revision.id),
                 "revision": revision.rev,
                 "mode": revision.transcription_mode,
+                "caption_qa": qa,
+                "transcription_confidence_qa": transcription_report,
+                "diarization_overlap_qa": overlap_report,
                 "segments": rows,
             },
             ensure_ascii=False,
@@ -130,7 +154,19 @@ async def export_current_transcript(
         output = io.StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=list(rows[0]))
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(
+            [
+                {
+                    **row,
+                    "words": json.dumps(
+                        row["words"],
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                }
+                for row in rows
+            ]
+        )
         content = output.getvalue()
         media_type = "text/csv"
     elif format_ == "txt":
@@ -158,26 +194,116 @@ async def export_current_transcript(
     return Response(
         content=content,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Caption-QA-Passed": str(qa["passed"]).lower(),
+            "X-Caption-QA-Issue-Count": str(qa["issue_count"]),
+            "X-Transcription-QA-Passed": str(
+                transcription_report["passed"]
+            ).lower(),
+            "X-Transcription-QA-Issue-Count": str(
+                transcription_report["issue_count"]
+            ),
+            "X-Diarization-Overlap-QA-Passed": str(
+                overlap_report["passed"]
+            ).lower(),
+            "X-Diarization-Overlap-QA-Issue-Count": str(
+                overlap_report["issue_count"]
+            ),
+        },
     )
+
+
+@router.get("/media/{media_id}/caption-qa", response_model=schemas.CaptionQaOut)
+async def current_caption_qa(
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    media = await _media_or_404(session, media_id)
+    segments = await segments_svc.current_segments(session, media)
+    return caption_qa.evaluate_caption_cues(segments)
+
+
+@router.get(
+    "/media/{media_id}/diarization-overlap-qa",
+    response_model=schemas.DiarizationOverlapQaOut,
+)
+async def current_diarization_overlap_qa(
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    media = await _media_or_404(session, media_id)
+    segments = await segments_svc.current_segments(session, media)
+    return overlap_diarization.overlap_qa_report(segments)
+
+
+@router.get(
+    "/media/{media_id}/transcription-confidence-qa",
+    response_model=schemas.TranscriptionConfidenceQaOut,
+)
+async def current_transcription_confidence_qa(
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+):
+    media = await _media_or_404(session, media_id)
+    segments = await segments_svc.current_segments(session, media)
+    return transcription_qa.evaluate_transcription_confidence(segments)
 
 
 @router.post("/media/{media_id}/segments", response_model=schemas.SegmentsOut, status_code=201)
 async def save_segments(
     media_id: uuid.UUID,
     body: schemas.SegmentsSave,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ):
     media = await _media_or_404(session, media_id)
     for seg in body.segments:
         if seg.end_ms <= seg.start_ms:
-            raise HTTPException(400, f"segment end must be after start ({seg.start_ms}..{seg.end_ms})")
+            raise HTTPException(
+                400, f"segment end must be after start ({seg.start_ms}..{seg.end_ms})"
+            )
+    current = await segments_svc.current_segments(session, media)
+    transcription_evidence_by_signature = {
+        (
+            segment.start_ms,
+            segment.end_ms,
+            segment.text,
+        ): (
+            segment.transcription_confidence,
+            word_drafts_from_json(segment.words),
+        )
+        for segment in current
+    }
     drafts = [
-        SegmentDraft(s.start_ms, s.end_ms, s.speaker_label.strip(), confidence=s.confidence, text=s.text)
+        SegmentDraft(
+            s.start_ms,
+            s.end_ms,
+            s.speaker_label.strip(),
+            confidence=s.confidence,
+            text=s.text,
+            transcription_confidence=transcription_evidence_by_signature.get(
+                (s.start_ms, s.end_ms, s.text),
+                (None, []),
+            )[0],
+            words=transcription_evidence_by_signature.get(
+                (s.start_ms, s.end_ms, s.text),
+                (None, []),
+            )[1],
+            overlap_status=s.overlap_status,
+            overlap_confidence=s.overlap_confidence,
+            channel_index=s.channel_index,
+            channel_label=s.channel_label,
+        )
         for s in body.segments
     ]
     revision = await segments_svc.create_revision(
-        session, media, drafts, author="local", note=body.note, source=SegmentSource.HUMAN
+        session,
+        media,
+        drafts,
+        author=actor.email,
+        note=body.note,
+        source=SegmentSource.HUMAN,
     )
     await session.commit()
     segments = await segments_svc.current_segments(session, media)
@@ -194,9 +320,7 @@ async def revisions(media_id: uuid.UUID, session: AsyncSession = Depends(get_ses
 
 
 @router.post("/media/{media_id}/revisions/{rev}/restore", response_model=schemas.RevisionOut)
-async def restore(
-    media_id: uuid.UUID, rev: int, session: AsyncSession = Depends(get_session)
-):
+async def restore(media_id: uuid.UUID, rev: int, session: AsyncSession = Depends(get_session)):
     media = await _media_or_404(session, media_id)
     try:
         revision = await segments_svc.restore_revision(session, media, rev)

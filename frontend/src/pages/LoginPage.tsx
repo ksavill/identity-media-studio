@@ -3,16 +3,19 @@ import { useMutation } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { LoginOut, UserOut } from '../lib/api'
 import { ErrorNote } from '../components/bits'
+import { LocaleSelector } from '../lib/i18n'
+import { useI18n } from '../lib/useI18n'
 
 export function LoginPage({
   onLogin,
   expired = false,
-  initialEmail = 'admin@studio.local',
+  initialEmail = '',
 }: {
   onLogin: (user: UserOut) => void
   expired?: boolean
   initialEmail?: string
 }) {
+  const { t } = useI18n()
   const [email, setEmail] = useState(initialEmail)
   const [password, setPassword] = useState('')
   const login = useMutation({
@@ -29,21 +32,24 @@ export function LoginPage({
           if (email.trim() && password) login.mutate()
         }}
       >
-        <div className="text-sm font-bold tracking-widest text-zinc-100 uppercase">
-          Studio <span className="text-violet-400">V4</span>
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-sm font-bold tracking-widest text-zinc-100 uppercase">
+            Studio <span className="text-violet-400">V4</span>
+          </div>
+          <LocaleSelector compact />
         </div>
-        <h1 className="mt-5 text-xl font-semibold text-zinc-100">Sign in</h1>
+        <h1 className="mt-5 text-xl font-semibold text-zinc-100">{t('auth.signIn')}</h1>
         <p className="mt-1 text-sm text-zinc-500">
           {expired
-            ? 'Your session expired. Sign in to resume uploads and continue working.'
-            : 'Audio diarization and voice replacement studio'}
+            ? t('auth.sessionExpired')
+            : t('auth.productDescription')}
         </p>
 
         <label className="mt-6 block">
-          <span className="label">Email</span>
+          <span className="label">{t('auth.email')}</span>
           <input
             className="input mt-1 w-full"
-            type="email"
+            type="text"
             autoComplete="username"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
@@ -51,7 +57,7 @@ export function LoginPage({
           />
         </label>
         <label className="mt-4 block">
-          <span className="label">Password</span>
+          <span className="label">{t('auth.password')}</span>
           <input
             className="input mt-1 w-full"
             type="password"
@@ -65,7 +71,7 @@ export function LoginPage({
           type="submit"
           disabled={!email.trim() || !password || login.isPending}
         >
-          {login.isPending ? 'Signing in…' : 'Sign in'}
+          {login.isPending ? t('auth.signingIn') : t('auth.signIn')}
         </button>
         {login.isError ? (
           <div className="mt-4"><ErrorNote error={login.error} /></div>
@@ -76,6 +82,7 @@ export function LoginPage({
 }
 
 export function ChangePasswordPage({ user, onChanged }: { user: UserOut; onChanged: (user: UserOut) => void }) {
+  const { t } = useI18n()
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -94,31 +101,34 @@ export function ChangePasswordPage({ user, onChanged }: { user: UserOut; onChang
         className="card w-full max-w-md px-7 py-7"
         onSubmit={(event) => { event.preventDefault(); if (valid) change.mutate() }}
       >
-        <h1 className="text-xl font-semibold text-zinc-100">Choose a new password</h1>
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="text-xl font-semibold text-zinc-100">{t('auth.choosePassword')}</h1>
+          <LocaleSelector compact />
+        </div>
         <p className="mt-1 text-sm text-zinc-500">
-          The seeded password for {user.email} must be changed before using the studio.
+          {t('auth.seededPassword', { email: user.email })}
         </p>
         <label className="mt-6 block">
-          <span className="label">Current password</span>
+          <span className="label">{t('auth.currentPassword')}</span>
           <input className="input mt-1 w-full" type="password" autoComplete="current-password"
             value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} autoFocus />
         </label>
         <label className="mt-4 block">
-          <span className="label">New password</span>
+          <span className="label">{t('auth.newPassword')}</span>
           <input className="input mt-1 w-full" type="password" autoComplete="new-password"
             value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-          <span className="mt-1 block text-[11px] text-zinc-600">At least 10 characters.</span>
+          <span className="mt-1 block text-[11px] text-zinc-600">{t('auth.passwordHint')}</span>
         </label>
         <label className="mt-4 block">
-          <span className="label">Confirm new password</span>
+          <span className="label">{t('auth.confirmPassword')}</span>
           <input className="input mt-1 w-full" type="password" autoComplete="new-password"
             value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </label>
         <button className="btn btn-accent mt-6 w-full justify-center" type="submit"
           disabled={!valid || change.isPending}>
-          {change.isPending ? 'Updating…' : 'Change password'}
+          {change.isPending ? t('auth.updating') : t('auth.changePassword')}
         </button>
-        {confirm && confirm !== newPassword ? <p className="mt-2 text-xs text-red-300">Passwords do not match.</p> : null}
+        {confirm && confirm !== newPassword ? <p className="mt-2 text-xs text-red-300">{t('auth.passwordMismatch')}</p> : null}
         {change.isError ? <div className="mt-4"><ErrorNote error={change.error} /></div> : null}
       </form>
     </div>

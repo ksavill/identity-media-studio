@@ -12,7 +12,7 @@ from pathlib import Path
 from studio.core.config import get_settings
 from studio.db.session import build_engine, build_session_factory
 from studio.services.legacy_import import import_v2_projects, import_v3_database
-from studio.storage import LocalStorage
+from studio.storage import build_storage
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -33,7 +33,7 @@ async def _run(args: argparse.Namespace) -> None:
         raise SystemExit("source and V4 target database URLs must differ")
     engine = build_engine()
     factory = build_session_factory(engine)
-    storage = LocalStorage(settings.data_dir)
+    storage = build_storage(settings)
     try:
         async with factory() as session:
             if args.version == "v2":

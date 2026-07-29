@@ -14,9 +14,9 @@ def _resample(np, audio, source_rate: int, target_rate: int):
     if source_rate == target_rate or len(audio) == 0:
         return audio.astype(np.float32)
     length = round(len(audio) * target_rate / source_rate)
-    return np.interp(
-        np.linspace(0, len(audio) - 1, length), np.arange(len(audio)), audio
-    ).astype(np.float32)
+    return np.interp(np.linspace(0, len(audio) - 1, length), np.arange(len(audio)), audio).astype(
+        np.float32
+    )
 
 
 def run(

@@ -10,13 +10,23 @@ name: studio-v4
 
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg16@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
+    mem_limit: ${STUDIO_DB_MEMORY_LIMIT:-4g}
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
     environment:
       POSTGRES_USER: studio
       POSTGRES_PASSWORD: studio
       POSTGRES_DB: studio
+    # Keep the Compose database off the repository's conventional test port
+    # (5433). API and worker traffic stays on the private Compose network; this
+    # loopback binding exists only for operator access from the host.
     ports:
-      - "5433:5432"
+      - "127.0.0.1:${STUDIO_COMPOSE_DATABASE_PORT:-5435}:5432"
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
@@ -25,8 +35,61 @@ services:
       timeout: 3s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:1.4_base@sha256:35ec19c1e8cbee7cae8a35c3b0ac62957d99b418e6902035b89a1778c39433e7
+    mem_limit: ${STUDIO_CLAMAV_MEMORY_LIMIT:-2g}
+    expose:
+      - "3310"
+    environment:
+      CLAMD_STARTUP_TIMEOUT: "1800"
+      FRESHCLAM_CHECKS: "24"
+      # clamd defaults INSTREAM to 100 MiB, far below Studio's resumable-upload
+      # cap. Raise the stream and aggregate limits so ordinary large media can
+      # finalize after the browser reaches 100%. ClamAV still clamps inspection
+      # of an individual file near 2 GiB; see docs/UPLOAD_SECURITY.md.
+      CLAMD_CONF_StreamMaxLength: ${STUDIO_CLAMAV_MAX_SCAN_BYTES:-21474836480}
+      CLAMD_CONF_MaxFileSize: ${STUDIO_CLAMAV_MAX_SCAN_BYTES:-21474836480}
+      CLAMD_CONF_MaxScanSize: ${STUDIO_CLAMAV_MAX_SCAN_BYTES:-21474836480}
+    volumes:
+      - clamav-db:/var/lib/clamav
+
+  # One-shot compatibility migration for volumes created by older root-running
+  # Studio images. The long-running API and worker remain unprivileged; this
+  # isolated container has no network and can only change ownership on the two
+  # application volumes before either service starts.
+  storage-init:
+    image: studio-v4-full:local
+    user: "0:0"
+    command: ["chown", "-R", "10001:10001", "/data", "/models"]
+    network_mode: none
+    read_only: true
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./backend/docker/seccomp-bwrap.json
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    volumes:
+      - studio-data:/data
+      - model-cache:/models
+    restart: "no"
+
   api:
     image: studio-v4-full:local
+    mem_limit: ${STUDIO_API_MEMORY_LIMIT:-4g}
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./backend/docker/seccomp-bwrap.json
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: ${STUDIO_API_PIDS_LIMIT:-512}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=1g
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -34,20 +97,57 @@ services:
     command:
       - /bin/sh
       - -c
-      - /app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn studio.api.app:app --factory --host 0.0.0.0 --port 8100 --workers "$${STUDIO_API_WORKERS}"
+      - /app/.venv/bin/alembic upgrade head && exec /app/.venv/bin/uvicorn studio.api.app:app --factory --host 0.0.0.0 --port 8100 --workers "$${STUDIO_API_WORKERS}" --ws-max-size 65536
     ports:
-      - "8100:8100"
+      - "${STUDIO_API_BIND_ADDRESS:-127.0.0.1}:8100:8100"
+    env_file:
+      - path: .env
+        required: false
     environment:
+      STUDIO_ENVIRONMENT: ${STUDIO_ENVIRONMENT:-dev}
       STUDIO_DATABASE_URL: postgresql+asyncpg://studio:studio@db:5432/studio
       STUDIO_DATA_DIR: /data
       STUDIO_REALTIME_WORKER_URL: ws://worker:8101
-      STUDIO_SECRET_KEY: ${STUDIO_SECRET_KEY:-dev-insecure-change-for-prod}
+      STUDIO_SECRET_KEY: ${STUDIO_SECRET_KEY:?Set a random STUDIO_SECRET_KEY in .env}
       STUDIO_AUTH_DISABLED: ${STUDIO_AUTH_DISABLED:-false}
-      STUDIO_INITIAL_ADMIN_EMAIL: ${STUDIO_INITIAL_ADMIN_EMAIL:-admin@studio.local}
-      STUDIO_INITIAL_ADMIN_PASSWORD: ${STUDIO_INITIAL_ADMIN_PASSWORD:-change-me-now}
+      STUDIO_INITIAL_ADMIN_EMAIL: ${STUDIO_INITIAL_ADMIN_EMAIL:-admin}
+      STUDIO_INITIAL_ADMIN_PASSWORD: ${STUDIO_INITIAL_ADMIN_PASSWORD:?Set a unique STUDIO_INITIAL_ADMIN_PASSWORD in .env}
       STUDIO_INITIAL_ADMIN_FORCE_PASSWORD_CHANGE: ${STUDIO_INITIAL_ADMIN_FORCE_PASSWORD_CHANGE:-true}
+      STUDIO_ALLOWED_HOSTS: ${STUDIO_ALLOWED_HOSTS:-["localhost","127.0.0.1","[::1]"]}
+      STUDIO_REQUEST_MAX_BYTES: ${STUDIO_REQUEST_MAX_BYTES:-2097152}
+      STUDIO_MULTIPART_REQUEST_MAX_BYTES: ${STUDIO_MULTIPART_REQUEST_MAX_BYTES:-268435456}
+      STUDIO_UPLOAD_CHUNK_REQUEST_MAX_BYTES: ${STUDIO_UPLOAD_CHUNK_REQUEST_MAX_BYTES:-9437184}
+      STUDIO_UPLOAD_SESSION_EXPIRE_HOURS: ${STUDIO_UPLOAD_SESSION_EXPIRE_HOURS:-24}
+      STUDIO_REALTIME_MAX_CONNECTIONS: ${STUDIO_REALTIME_MAX_CONNECTIONS:-32}
+      STUDIO_REALTIME_HELLO_TIMEOUT_SECONDS: ${STUDIO_REALTIME_HELLO_TIMEOUT_SECONDS:-5}
       STUDIO_UPLOAD_MAX_BYTES: ${STUDIO_UPLOAD_MAX_BYTES:-21474836480}
+      STUDIO_MALWARE_SCAN_MODE: ${STUDIO_MALWARE_SCAN_MODE:-clamd}
+      STUDIO_CLAMD_HOST: ${STUDIO_CLAMD_HOST:-clamav}
+      STUDIO_CLAMD_PORT: ${STUDIO_CLAMD_PORT:-3310}
+      STUDIO_MALWARE_SCAN_TIMEOUT_SECONDS: ${STUDIO_MALWARE_SCAN_TIMEOUT_SECONDS:-120}
+      STUDIO_DECODER_SANDBOX_MODE: ${STUDIO_DECODER_SANDBOX_MODE:-required}
+      STUDIO_DECODER_SANDBOX_PATH: ${STUDIO_DECODER_SANDBOX_PATH:-bwrap}
+      STUDIO_STORAGE_BACKEND: ${STUDIO_STORAGE_BACKEND:-local}
+      STUDIO_S3_BUCKET: ${STUDIO_S3_BUCKET:-}
+      STUDIO_S3_PREFIX: ${STUDIO_S3_PREFIX:-identity-media-studio}
+      STUDIO_S3_REGION: ${STUDIO_S3_REGION:-}
+      STUDIO_S3_ENDPOINT_URL: ${STUDIO_S3_ENDPOINT_URL:-}
+      STUDIO_S3_ACCESS_KEY_ID: ${STUDIO_S3_ACCESS_KEY_ID:-}
+      STUDIO_S3_SECRET_ACCESS_KEY: ${STUDIO_S3_SECRET_ACCESS_KEY:-}
+      STUDIO_S3_SERVER_SIDE_ENCRYPTION: ${STUDIO_S3_SERVER_SIDE_ENCRYPTION:-AES256}
+      STUDIO_S3_KMS_KEY_ID: ${STUDIO_S3_KMS_KEY_ID:-}
       STUDIO_API_WORKERS: ${STUDIO_API_WORKERS:-2}
+      STUDIO_EMAIL_DELIVERY_MODE: ${STUDIO_EMAIL_DELIVERY_MODE:-disabled}
+      STUDIO_SMTP_HOST: ${STUDIO_SMTP_HOST:-}
+      STUDIO_SMTP_PORT: ${STUDIO_SMTP_PORT:-587}
+      STUDIO_SMTP_USERNAME: ${STUDIO_SMTP_USERNAME:-}
+      STUDIO_SMTP_PASSWORD: ${STUDIO_SMTP_PASSWORD:-}
+      STUDIO_SMTP_STARTTLS: ${STUDIO_SMTP_STARTTLS:-true}
+      STUDIO_SMTP_SSL: ${STUDIO_SMTP_SSL:-false}
+      STUDIO_SMTP_FROM_EMAIL: ${STUDIO_SMTP_FROM_EMAIL:-}
+      STUDIO_SMTP_FROM_NAME: ${STUDIO_SMTP_FROM_NAME:-Identity Media Studio}
+      STUDIO_NOTIFICATION_PUBLIC_BASE_URL: ${STUDIO_NOTIFICATION_PUBLIC_BASE_URL:-http://localhost:8100}
+      STUDIO_NOTIFICATION_POLL_SECONDS: ${STUDIO_NOTIFICATION_POLL_SECONDS:-2}
       HF_AUTH_TOKEN: ${HF_AUTH_TOKEN:-}
       HF_TOKEN: ${HF_TOKEN:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -56,20 +156,86 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      clamav:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/v1/health/ready', timeout=5).read()
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 20s
 
   worker:
     # Built once by `api`; both services use the same full image/layers.
     image: studio-v4-full:local
+    # Leaves headroom inside Docker's recommended 32 GiB total while allowing
+    # one GPU lane and four CPU lanes to load media/ML models concurrently.
+    mem_limit: ${STUDIO_WORKER_MEMORY_LIMIT:-20g}
+    # PyTorch DataLoader workers exchange prefetched audio batches through
+    # /dev/shm. Docker's 64 MiB default can produce a late-training SIGBUS.
+    shm_size: ${STUDIO_WORKER_SHM_SIZE:-4g}
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./backend/docker/seccomp-bwrap.json
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: ${STUDIO_WORKER_PIDS_LIMIT:-2048}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8g
     command: ["/app/.venv/bin/studio-worker"]
+    # Must exceed STUDIO_WORKER_GRACEFUL_SHUTDOWN_SECONDS so Compose does not
+    # SIGKILL a worker before Studio can finish or safely requeue in-flight work.
+    stop_grace_period: 310s
     gpus: all
     expose:
       - "8101"
+    env_file:
+      - path: .env
+        required: false
     environment:
+      STUDIO_ENVIRONMENT: ${STUDIO_ENVIRONMENT:-dev}
       STUDIO_DATABASE_URL: postgresql+asyncpg://studio:studio@db:5432/studio
       STUDIO_DATA_DIR: /data
       # Realtime tickets are signed by the API and verified by the worker.
-      STUDIO_SECRET_KEY: ${STUDIO_SECRET_KEY:-dev-insecure-change-for-prod}
+      STUDIO_SECRET_KEY: ${STUDIO_SECRET_KEY:?Set a random STUDIO_SECRET_KEY in .env}
+      STUDIO_REALTIME_BIND_HOST: 0.0.0.0
       STUDIO_AUTH_DISABLED: ${STUDIO_AUTH_DISABLED:-false}
+      STUDIO_WORKER_GRACEFUL_SHUTDOWN_SECONDS: ${STUDIO_WORKER_GRACEFUL_SHUTDOWN_SECONDS:-300}
+      STUDIO_MALWARE_SCAN_MODE: ${STUDIO_MALWARE_SCAN_MODE:-clamd}
+      STUDIO_CLAMD_HOST: ${STUDIO_CLAMD_HOST:-clamav}
+      STUDIO_CLAMD_PORT: ${STUDIO_CLAMD_PORT:-3310}
+      STUDIO_MALWARE_SCAN_TIMEOUT_SECONDS: ${STUDIO_MALWARE_SCAN_TIMEOUT_SECONDS:-120}
+      STUDIO_DECODER_SANDBOX_MODE: ${STUDIO_DECODER_SANDBOX_MODE:-required}
+      STUDIO_DECODER_SANDBOX_PATH: ${STUDIO_DECODER_SANDBOX_PATH:-bwrap}
+      STUDIO_STORAGE_BACKEND: ${STUDIO_STORAGE_BACKEND:-local}
+      STUDIO_S3_BUCKET: ${STUDIO_S3_BUCKET:-}
+      STUDIO_S3_PREFIX: ${STUDIO_S3_PREFIX:-identity-media-studio}
+      STUDIO_S3_REGION: ${STUDIO_S3_REGION:-}
+      STUDIO_S3_ENDPOINT_URL: ${STUDIO_S3_ENDPOINT_URL:-}
+      STUDIO_S3_ACCESS_KEY_ID: ${STUDIO_S3_ACCESS_KEY_ID:-}
+      STUDIO_S3_SECRET_ACCESS_KEY: ${STUDIO_S3_SECRET_ACCESS_KEY:-}
+      STUDIO_S3_SERVER_SIDE_ENCRYPTION: ${STUDIO_S3_SERVER_SIDE_ENCRYPTION:-AES256}
+      STUDIO_S3_KMS_KEY_ID: ${STUDIO_S3_KMS_KEY_ID:-}
+      STUDIO_EMAIL_DELIVERY_MODE: ${STUDIO_EMAIL_DELIVERY_MODE:-disabled}
+      STUDIO_SMTP_HOST: ${STUDIO_SMTP_HOST:-}
+      STUDIO_SMTP_PORT: ${STUDIO_SMTP_PORT:-587}
+      STUDIO_SMTP_USERNAME: ${STUDIO_SMTP_USERNAME:-}
+      STUDIO_SMTP_PASSWORD: ${STUDIO_SMTP_PASSWORD:-}
+      STUDIO_SMTP_STARTTLS: ${STUDIO_SMTP_STARTTLS:-true}
+      STUDIO_SMTP_SSL: ${STUDIO_SMTP_SSL:-false}
+      STUDIO_SMTP_FROM_EMAIL: ${STUDIO_SMTP_FROM_EMAIL:-}
+      STUDIO_SMTP_FROM_NAME: ${STUDIO_SMTP_FROM_NAME:-Identity Media Studio}
+      STUDIO_NOTIFICATION_PUBLIC_BASE_URL: ${STUDIO_NOTIFICATION_PUBLIC_BASE_URL:-http://localhost:8100}
+      STUDIO_NOTIFICATION_POLL_SECONDS: ${STUDIO_NOTIFICATION_POLL_SECONDS:-2}
+      STUDIO_INSIGHTFACE_MODEL_DIR: /models/insightface
+      STUDIO_OPENCV_FACE_MODEL_DIR: /models/opencv-face
       HF_AUTH_TOKEN: ${HF_AUTH_TOKEN:-}
       HF_TOKEN: ${HF_TOKEN:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -80,7 +246,11 @@ services:
       db:
         condition: service_healthy
       api:
-        condition: service_started
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD
@@ -93,5 +263,6 @@ services:
 
 volumes:
   dbdata:
+  clamav-db:
   studio-data:
   model-cache:

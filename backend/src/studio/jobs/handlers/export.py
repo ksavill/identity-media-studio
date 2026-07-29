@@ -15,12 +15,29 @@ from studio.db.models import AssetKind, GlobalSpeaker, MediaFile
 from studio.jobs.context import JobContext
 from studio.media import dsp
 from studio.services import assets as assets_svc
+from studio.services import overlap_diarization, speaker_hub
 from studio.services import segments as segments_svc
-from studio.services import speaker_hub
 
 
 def _safe_name(label: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_") or "speaker"
+
+
+def _mono_slice(
+    data: np.ndarray,
+    start: int,
+    end: int,
+    channel_index: int | None,
+) -> np.ndarray:
+    part = data[start:end]
+    if channel_index is None:
+        return part.mean(axis=1, keepdims=True)
+    if not 0 <= channel_index < data.shape[1]:
+        raise RuntimeError(
+            f"segment channel {channel_index + 1} is unavailable in "
+            f"the {data.shape[1]}-channel master"
+        )
+    return part[:, channel_index : channel_index + 1]
 
 
 async def handle_export_speakers(ctx: JobContext) -> None:
@@ -47,11 +64,27 @@ async def handle_export_speakers(ctx: JobContext) -> None:
         segs = await segments_svc.current_segments(session, media)
         if not segs:
             raise RuntimeError("no segments — run diarization first")
-        by_speaker: dict[str, list[tuple[int, int]]] = {}
+        if any(segment.channel_index is not None for segment in segs) and (
+            source.kind == AssetKind.VOCAL_STEM
+        ):
+            channel_master = await assets_svc.latest_of_kind(
+                session, media_id, AssetKind.MASTER_WAV
+            )
+            if channel_master is None:
+                raise RuntimeError("channel-aware export requires the preserved audio master")
+            source = channel_master
+        by_speaker: dict[str, list[tuple[int, int, int | None]]] = {}
         segment_rows: list[dict] = []
-        for seg in segs:
+        overlap_audio_segments = 0
+        unsafe_audio = overlap_diarization.unsafe_speaker_audio_indexes(segs)
+        for index, seg in enumerate(segs):
             label = seg.speaker.label if seg.speaker else "SPEAKER_00"
-            by_speaker.setdefault(label, []).append((seg.start_ms, seg.end_ms))
+            if index not in unsafe_audio:
+                by_speaker.setdefault(label, []).append(
+                    (seg.start_ms, seg.end_ms, seg.channel_index)
+                )
+            else:
+                overlap_audio_segments += 1
             segment_rows.append(
                 {
                     "start_ms": seg.start_ms,
@@ -70,8 +103,13 @@ async def handle_export_speakers(ctx: JobContext) -> None:
                     ),
                     "text": seg.text,
                     "confidence": seg.confidence,
+                    "overlap_status": seg.overlap_status,
+                    "overlap_confidence": seg.overlap_confidence,
+                    "channel_index": seg.channel_index,
+                    "channel_label": seg.channel_label,
                 }
             )
+        overlap_report = overlap_diarization.overlap_qa_report(segs)
 
     await ctx.progress(0.1, "slicing per-speaker audio")
     data, sr = dsp.read_wav(ctx.storage.path_for(source.uri))
@@ -84,6 +122,9 @@ async def handle_export_speakers(ctx: JobContext) -> None:
         "speakers": {},
         "formats": sorted(formats),
         "revision_id": str(media.current_revision_id),
+        "diarization_overlap_qa": overlap_report,
+        "speaker_audio_overlap_policy": "exclude_same_or_ambiguous_channel_crosstalk",
+        "overlap_audio_segments_excluded": overlap_audio_segments,
         "generated_by": "studio-v4",
     }
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -91,10 +132,10 @@ async def handle_export_speakers(ctx: JobContext) -> None:
             for i, (label, spans) in enumerate(sorted(by_speaker.items())):
                 await ctx.progress(0.1 + 0.7 * i / len(by_speaker), f"exporting {label}")
                 parts = []
-                for start_ms, end_ms in sorted(spans):
+                for start_ms, end_ms, channel_index in sorted(spans):
                     a, b = int(start_ms / 1000 * sr), min(int(end_ms / 1000 * sr), data.shape[0])
                     if b > a:
-                        parts.append(data[a:b])
+                        parts.append(_mono_slice(data, a, b, channel_index))
                 if not parts:
                     continue
                 joined = np.concatenate(parts)
@@ -133,6 +174,10 @@ async def handle_export_speakers(ctx: JobContext) -> None:
                     "global_speaker_name",
                     "text",
                     "confidence",
+                    "overlap_status",
+                    "overlap_confidence",
+                    "channel_index",
+                    "channel_label",
                 ],
             )
             writer.writeheader()
@@ -193,6 +238,7 @@ async def _export_global_speaker(ctx: JobContext) -> None:
         parts: list[np.ndarray] = []
         sample_rate: int | None = None
         per_media: dict[str, float] = {}
+        overlap_audio_segments = 0
         for i, row in enumerate(rows):
             await ctx.progress(0.1 + 0.7 * i / len(rows), f"slicing {row['media_name']}")
             media_id = uuid.UUID(row["media_file_id"])
@@ -208,13 +254,20 @@ async def _export_global_speaker(ctx: JobContext) -> None:
             if media is None:
                 continue
             segs = await segments_svc.current_segments(session, media)
+            unsafe_audio = overlap_diarization.unsafe_speaker_audio_indexes(segs)
             taken = 0.0
-            for seg in segs:
+            for index, seg in enumerate(segs):
                 if str(seg.speaker_id) != row["speaker_id"]:
                     continue
-                a, b = int(seg.start_ms / 1000 * sr), min(int(seg.end_ms / 1000 * sr), data.shape[0])
+                if index in unsafe_audio:
+                    overlap_audio_segments += 1
+                    continue
+                a, b = (
+                    int(seg.start_ms / 1000 * sr),
+                    min(int(seg.end_ms / 1000 * sr), data.shape[0]),
+                )
                 if b > a:
-                    parts.append(data[a:b])
+                    parts.append(_mono_slice(data, a, b, seg.channel_index))
                     taken += (b - a) / sr
             per_media[row["media_name"]] = round(taken, 2)
         if not parts or sample_rate is None:
@@ -229,6 +282,8 @@ async def _export_global_speaker(ctx: JobContext) -> None:
             "sample_rate": sample_rate,
             "seconds": round(joined.shape[0] / sample_rate, 2),
             "sources": per_media,
+            "speaker_audio_overlap_policy": "exclude_same_or_ambiguous_channel_crosstalk",
+            "overlap_audio_segments_excluded": overlap_audio_segments,
             "generated_by": "studio-v4",
         }
         bundle = ctx.work_dir / "export.zip"

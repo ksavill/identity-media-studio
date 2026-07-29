@@ -2,9 +2,9 @@ import { useMemo, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
-  WheelEvent as ReactWheelEvent,
 } from 'react'
 import { msToClock } from '../lib/format'
+import { useTimelineWheelZoom } from './useTimelineWheelZoom'
 
 interface Props {
   totalMs: number
@@ -22,15 +22,13 @@ const TICK_STEPS_MS = [
   60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000,
 ]
 
-const MIN_VIEW_MS = 500
-
 function tickStep(spanMs: number): number {
   const ideal = spanMs / 8
   return TICK_STEPS_MS.find((step) => step >= ideal) ?? 7_200_000
 }
 
-/** A Premiere-style time ruler over the current viewport: drag to seek,
- * scroll to pan, Ctrl+scroll to zoom. */
+/** A Premiere-style time ruler over the current viewport: drag to seek and
+ * scroll to zoom around the cursor. */
 export function TimelineScrubber({
   totalMs, currentMs, viewStartMs, viewEndMs, onSeek, onViewportChange,
 }: Props) {
@@ -88,24 +86,13 @@ export function TimelineScrubber({
     setDragging(false)
   }
 
-  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    const rect = trackRef.current?.getBoundingClientRect()
-    if (!rect || rect.width <= 0) return
-    if (event.ctrlKey) {
-      // zoom around the cursor
-      const centerMs = viewStartMs + ((event.clientX - rect.left) / rect.width) * span
-      const factor = event.deltaY > 0 ? 1.3 : 1 / 1.3
-      const nextSpan = Math.min(Math.max(span * factor, MIN_VIEW_MS), safeTotal)
-      const ratio = (centerMs - viewStartMs) / span
-      const start = Math.max(0, Math.min(centerMs - nextSpan * ratio, safeTotal - nextSpan))
-      onViewportChange(Math.round(start), Math.round(start + nextSpan))
-    } else {
-      // pan by a tenth of the window per notch
-      const delta = Math.sign(event.deltaY || event.deltaX) * span * 0.1
-      const start = Math.max(0, Math.min(viewStartMs + delta, safeTotal - span))
-      onViewportChange(Math.round(start), Math.round(start + span))
-    }
-  }
+  useTimelineWheelZoom({
+    targetRef: trackRef,
+    totalMs: safeTotal,
+    viewStartMs,
+    viewEndMs,
+    onViewportChange,
+  })
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 10_000 : 1_000
@@ -139,14 +126,13 @@ export function TimelineScrubber({
         className={`relative h-10 flex-1 touch-none select-none overflow-hidden rounded border bg-panel2 outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 ${
           dragging ? 'cursor-grabbing border-violet-400/60' : 'cursor-ew-resize border-edge hover:border-edge2'
         }`}
-        title="Click or drag to move the playhead · scroll to pan · Ctrl+scroll to zoom"
+        title="Click or drag to move the playhead · scroll to zoom around the cursor"
         onPointerDown={beginDrag}
         onPointerMove={drag}
         onPointerUp={endDrag}
         onPointerCancel={cancelDrag}
         onLostPointerCapture={cancelDrag}
         onKeyDown={handleKeyDown}
-        onWheel={handleWheel}
       >
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.04] to-transparent" />
         {ticks.map((value) => (

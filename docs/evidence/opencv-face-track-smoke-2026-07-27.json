@@ -1,0 +1,72 @@
+{
+  "schema": "identity-media-studio.face-track-deployment-smoke.v1",
+  "recorded_at": "2026-07-27",
+  "scope": "technical_smoke_and_model-provenance",
+  "passed": true,
+  "deployment": {
+    "compose_image_id": "sha256:d3e6754b1b67fb684d2d58ff082ada5f256657df108628055c42e03c18c701c0",
+    "worker_health": "healthy",
+    "provider": "opencv-yunet-sface-track",
+    "model_cache": "/models/opencv-face",
+    "model_cache_size_mb_approx": 38,
+    "cache_survived_worker_restart": true,
+    "execution_provider": "OpenCV DNN CPU"
+  },
+  "models": [
+    {
+      "name": "YuNet",
+      "filename": "face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "license": "MIT",
+      "source": "https://huggingface.co/opencv/face_detection_yunet"
+    },
+    {
+      "name": "SFace",
+      "filename": "face_recognition_sface_2021dec.onnx",
+      "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/opencv/face_recognition_sface"
+    }
+  ],
+  "input": {
+    "sha256": "e0e7899379e9e5cd072b217212c6a78eb294ab3dba2f486083d771d694c51080",
+    "container": "mp4",
+    "video_codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "duration_ms": 9380
+  },
+  "parameters": {
+    "sample_interval_ms": 1000,
+    "score_threshold": 0.75,
+    "association_distance": 0.45
+  },
+  "cold_cache_run": {
+    "elapsed_seconds": 29.288,
+    "included_model_download": true,
+    "track_count": 7,
+    "sample_count": 12,
+    "mean_detection_confidence": 0.8777,
+    "finite_normalized_regions": true,
+    "embedding_dimensions": 128
+  },
+  "post_restart_cached_run": {
+    "elapsed_seconds": 3.008,
+    "download_observed": false,
+    "track_count": 7,
+    "sample_count": 12,
+    "mean_detection_confidence": 0.8777,
+    "finite_normalized_regions": true,
+    "embedding_dimensions": 128
+  },
+  "qualification": {
+    "production_promoted": false,
+    "ground_truth_available": false,
+    "idf1_measured": false,
+    "precision_recall_measured": false,
+    "cohort_bias_reviewed": false,
+    "spoofing_adversarial_reviewed": false,
+    "model_license_files_reviewed": true
+  },
+  "interpretation": "The permissively licensed provider is importable, checksum-pinned, persistent, and functional on real video. Accuracy promotion still requires annotated ground truth; the smoke result alone is not an IDF1 or precision/recall claim."
+}

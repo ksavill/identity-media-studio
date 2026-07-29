@@ -56,9 +56,7 @@ class Config:
     def set_cuda_config(self):
         i_device = int(self.device.split(":")[-1])
         self.gpu_name = torch.cuda.get_device_name(i_device)
-        self.gpu_mem = torch.cuda.get_device_properties(i_device).total_memory // (
-            1024**3
-        )
+        self.gpu_mem = torch.cuda.get_device_properties(i_device).total_memory // (1024**3)
 
 
 def max_vram_gpu(gpu):
@@ -76,10 +74,7 @@ def get_gpu_info():
     if torch.cuda.is_available() or ngpu != 0:
         for i in range(ngpu):
             gpu_name = torch.cuda.get_device_name(i)
-            mem = int(
-                torch.cuda.get_device_properties(i).total_memory / 1024 / 1024 / 1024
-                + 0.4
-            )
+            mem = int(torch.cuda.get_device_properties(i).total_memory / 1024 / 1024 / 1024 + 0.4)
             gpu_infos.append(f"{i}: {gpu_name} ({mem} GB)")
     if len(gpu_infos) > 0:
         gpu_info = "\n".join(gpu_infos)

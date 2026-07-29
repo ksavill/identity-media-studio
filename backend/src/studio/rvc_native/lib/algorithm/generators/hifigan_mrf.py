@@ -37,9 +37,7 @@ class MRFLayer(torch.nn.Module):
             )
         )
         self.conv2 = weight_norm(
-            torch.nn.Conv1d(
-                channels, channels, kernel_size, padding=kernel_size // 2, dilation=1
-            )
+            torch.nn.Conv1d(channels, channels, kernel_size, padding=kernel_size // 2, dilation=1)
         )
 
     def forward(self, x: torch.Tensor):
@@ -140,9 +138,7 @@ class SineGenerator(torch.nn.Module):
         rad_values = (f0_values / self.sampling_rate) % 1
 
         # initial phase noise (no noise for fundamental component)
-        rand_ini = torch.rand(
-            f0_values.shape[0], f0_values.shape[2], device=f0_values.device
-        )
+        rand_ini = torch.rand(f0_values.shape[0], f0_values.shape[2], device=f0_values.device)
         rand_ini[:, 0] = 0
         rad_values[:, 0, :] = rad_values[:, 0, :] + rand_ini
 
@@ -336,9 +332,7 @@ class HiFiGANMRFGenerator(torch.nn.Module):
         if gin_channels != 0:
             self.cond = torch.nn.Conv1d(gin_channels, upsample_initial_channel, 1)
 
-    def forward(
-        self, x: torch.Tensor, f0: torch.Tensor, g: Optional[torch.Tensor] = None
-    ):
+    def forward(self, x: torch.Tensor, f0: torch.Tensor, g: Optional[torch.Tensor] = None):
         f0 = self.f0_upsample(f0[:, None, :]).transpose(-1, -2)
         har_source, _, _ = self.m_source(f0)
         har_source = har_source.transpose(-1, -2)

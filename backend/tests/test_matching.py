@@ -21,9 +21,7 @@ async def _seed_media(
     amplitudes: tuple[float, ...] = (0.1, 0.4),
 ):
     """Project media with a stub-diarized revision; returns (media_id, wav_path)."""
-    wav = make_wav(
-        tmp_path / f"{name}.wav", duration_s=6.0, freq=freq, amplitudes=amplitudes
-    )
+    wav = make_wav(tmp_path / f"{name}.wav", duration_s=6.0, freq=freq, amplitudes=amplitudes)
     drafts = StubDiarization().diarize(wav, {}, {})
     async with session_factory() as session:
         project = (
@@ -34,7 +32,10 @@ async def _seed_media(
             session.add(project)
             await session.flush()
         media = MediaFile(
-            project_id=project.id, display_name=f"{name}.wav", sha256=name.ljust(64, "0"), size_bytes=1
+            project_id=project.id,
+            display_name=f"{name}.wav",
+            sha256=name.ljust(64, "0"),
+            size_bytes=1,
         )
         session.add(media)
         await session.flush()
@@ -80,9 +81,7 @@ async def test_cross_file_matching_and_staleness(session_factory, tmp_path, sett
         for speaker in speakers:
             assert speaker.media_file_id in {media1, media2}
             assert {
-                row.global_speaker_id
-                for row in embeddings
-                if row.speaker_id == speaker.id
+                row.global_speaker_id for row in embeddings if row.speaker_id == speaker.id
             } == {speaker.global_speaker_id}
 
     # Second run: nothing stale, nothing embedded.
@@ -155,9 +154,7 @@ async def test_matching_clamps_segments_to_proxy_frame_bounds(session_factory, t
 
     engine = RecordingEmbedding()
     async with session_factory() as session:
-        summary = await matching.run_matching(
-            session, project_id, engine, {}, {media_id: wav}, {}
-        )
+        summary = await matching.run_matching(session, project_id, engine, {}, {media_id: wav}, {})
         await session.commit()
 
     assert summary["embedded"] == 1

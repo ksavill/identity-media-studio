@@ -7,16 +7,22 @@ optional retrieval index as content-addressed assets.
 from pathlib import Path
 
 from studio.core.config import get_settings
-from studio.engines.base import EngineStatus, Secrets, VcEngine, VoiceProfileData
-from studio.storage import LocalStorage
+from studio.engines.base import (
+    RELEASE_CONFORMANCE,
+    EngineCacheStatus,
+    EngineStatus,
+    Secrets,
+    VcEngine,
+    VoiceProfileData,
+)
+from studio.storage import build_storage
 
 
 class RvcVc(VcEngine):
+    release_evaluation = RELEASE_CONFORMANCE
     id = "rvc-native"
     display_name = "RVC (native)"
-    description = (
-        "Cached, Studio-native voice conversion using an imported or trained RVC model."
-    )
+    description = "Cached, Studio-native voice conversion using an imported or trained RVC model."
     setup = [
         "Install the engines extra and checksum-pinned native RVC model bundle",
         "Upload a model from Voices, or train one from the Speaker Hub",
@@ -31,6 +37,23 @@ class RvcVc(VcEngine):
             return EngineStatus(False, "; ".join(state["missing"]), self.setup)
         return EngineStatus(True)
 
+    def cache_status(self) -> EngineCacheStatus:
+        from studio.rvc_native.runtime import default_runtime_cache_status
+
+        state = default_runtime_cache_status()
+        return EngineCacheStatus(
+            loaded=bool(state["loaded"]),
+            entries=int(state["entries"]),
+            capacity=int(state["capacity"]),
+            policy="bounded_lru",
+            identity=str(state["identity"]) if state["identity"] is not None else None,
+        )
+
+    def unload(self) -> None:
+        from studio.rvc_native.runtime import evict_default_runtime_cache
+
+        evict_default_runtime_cache()
+
     @staticmethod
     def _artifacts(profile: VoiceProfileData) -> tuple[Path, Path | None]:
         model_uri = profile.artifacts.get("rvc_model_uri")
@@ -39,7 +62,7 @@ class RvcVc(VcEngine):
                 f"voice profile {profile.name!r} has no trained RVC model — "
                 "train it from the Speaker Hub or upload an RVC model from Voices"
             )
-        storage = LocalStorage(get_settings().data_dir)
+        storage = build_storage(get_settings())
         index_uri = profile.artifacts.get("rvc_index_uri")
         return (
             storage.path_for(str(model_uri)),

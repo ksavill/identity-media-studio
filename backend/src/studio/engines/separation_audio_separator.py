@@ -8,13 +8,20 @@ Run `audio-separator --list_models` after installing the extra to browse alterna
 from pathlib import Path
 
 from studio.core.config import get_settings
-from studio.engines.base import EngineStatus, Secrets, SeparationEngine, module_missing
+from studio.engines.base import (
+    RELEASE_CONFORMANCE,
+    EngineStatus,
+    Secrets,
+    SeparationEngine,
+    module_missing,
+)
 
 # Kim Mel-Band RoFormer vocal model (MIT). Overridable via job params {"model_filename": ...}.
 DEFAULT_MODEL_FILENAME = "vocals_mel_band_roformer.ckpt"
 
 
 class RoformerSeparation(SeparationEngine):
+    release_evaluation = RELEASE_CONFORMANCE
     id = "melband-roformer"
     display_name = "Mel-Band RoFormer (local)"
     description = "Vocal/instrumental separation, near-SOTA vocals; GPU-accelerated."
@@ -23,6 +30,9 @@ class RoformerSeparation(SeparationEngine):
         "First run downloads the pinned MIT checkpoint (Kim Mel-Band RoFormer)",
         "To change models: audio-separator --list_models (check weight licenses!)",
     ]
+
+    cache_loaded_attribute = "_separator"
+    cache_identity_attribute = "_loaded_model"
 
     def __init__(self) -> None:
         self._separator = None
@@ -72,7 +82,10 @@ class RoformerSeparation(SeparationEngine):
             lowered = path.name.lower()
             if "(vocals)" in lowered or "(vocal)" in lowered:
                 vocals = path
-            elif any(tag in lowered for tag in ("(other)", "(instrumental)", "(accompaniment)", "(no vocals)")):
+            elif any(
+                tag in lowered
+                for tag in ("(other)", "(instrumental)", "(accompaniment)", "(no vocals)")
+            ):
                 instrumental = path
         if vocals is None and instrumental is not None and len(outputs) == 2:
             vocals = next(p for n in outputs if (p := out_dir / Path(n).name) != instrumental)

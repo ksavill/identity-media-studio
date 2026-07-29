@@ -7,10 +7,13 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test": "node --test src/editor/binSelection.test.mjs src/editor/captionQa.test.mjs src/editor/editOperations.test.mjs src/editor/keyboardShortcuts.test.mjs src/editor/overlapQa.test.mjs src/editor/proxyPrefetch.test.mjs src/editor/timelineViewport.test.mjs src/editor/transcriptionQa.test.mjs src/editor/videoScopes.test.mjs src/lib/captureCore.test.mjs src/lib/i18nCore.test.mjs src/lib/mediaTabNavigation.test.mjs src/lib/uploadStorageEstimate.test.mjs",
+    "test:a11y": "node scripts/accessibility.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.2",
+    "hls.js": "^1.6.16",
     "mediabunny": "^1.50.9",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
@@ -18,6 +21,7 @@
     "wavesurfer.js": "^7.12.10"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.12.1",
     "@tailwindcss/vite": "^4.3.2",
     "@types/node": "^24.13.2",
     "@types/react": "^19.2.17",

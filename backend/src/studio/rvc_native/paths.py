@@ -25,4 +25,3 @@ def predictor_path(name: str = "rmvpe") -> Path:
 
 def pretrained_dir(vocoder: str, sample_rate: int) -> Path:
     return model_root() / "pretrained" / vocoder.lower() / str(sample_rate)
-

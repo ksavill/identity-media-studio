@@ -20,12 +20,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from studio.db.models import (
     GlobalSpeaker,
+    MatchSource,
     MediaFile,
+    RouteDecision,
     SegmentRevision,
     Speaker,
     SpeakerEmbedding,
 )
 from studio.engines.base import EmbeddingEngine, Secrets
+from studio.services import identities as identities_svc
+from studio.services import overlap_diarization
 from studio.services import segments as segments_svc
 
 DEFAULT_DISTANCE_THRESHOLD = 0.35  # cosine distance; recalibrate per embedding model
@@ -100,7 +104,9 @@ async def collect_pending(
     session: AsyncSession,
     project_id: uuid.UUID,
     model_id: str,
-    proxy_path_for: dict[uuid.UUID, Path],
+    model_version: str,
+    evaluation_run_id: uuid.UUID | None,
+    proxy_path_for: dict[uuid.UUID | tuple[uuid.UUID, int], Path],
 ) -> list[_PendingEmbedding]:
     """(media, speaker) pairs from current revisions that need (re)embedding."""
     media_files = (
@@ -109,15 +115,32 @@ async def collect_pending(
         .all()
     )
     fresh: set[tuple[uuid.UUID, uuid.UUID]] = set()
-    rows = (
-        await session.execute(
-            sa.select(SpeakerEmbedding).where(
+    if evaluation_run_id is None:
+        fresh_query = sa.select(SpeakerEmbedding).where(
+            SpeakerEmbedding.media_file_id.in_([m.id for m in media_files]),
+            SpeakerEmbedding.model_id == model_id,
+            SpeakerEmbedding.model_version == model_version,
+            SpeakerEmbedding.stale.is_(False),
+        )
+    else:
+        fresh_query = (
+            sa.select(SpeakerEmbedding)
+            .join(
+                RouteDecision,
+                RouteDecision.id == SpeakerEmbedding.route_decision_id,
+            )
+            .where(
                 SpeakerEmbedding.media_file_id.in_([m.id for m in media_files]),
                 SpeakerEmbedding.model_id == model_id,
+                SpeakerEmbedding.model_version == model_version,
+                SpeakerEmbedding.producer_job_id.is_not(None),
                 SpeakerEmbedding.stale.is_(False),
+                RouteDecision.project_id == project_id,
+                RouteDecision.capability == "embedding",
+                RouteDecision.evaluation_run_id == evaluation_run_id,
             )
         )
-    ).scalars()
+    rows = (await session.execute(fresh_query)).scalars()
     for row in rows:
         fresh.add((row.media_file_id, row.speaker_id))
 
@@ -128,16 +151,33 @@ async def collect_pending(
         revision = await session.get(SegmentRevision, media.current_revision_id)
         if revision is None or not revision.has_diarization:
             continue
-        proxy_path = proxy_path_for[media.id]
-        proxy_duration_ms = _proxy_duration_ms(proxy_path)
         segs = await segments_svc.current_segments(session, media)
-        by_speaker: dict[uuid.UUID, list[tuple[int, int]]] = {}
-        for seg in segs:
-            if seg.speaker_id is not None:
-                by_speaker.setdefault(seg.speaker_id, []).append((seg.start_ms, seg.end_ms))
-        for speaker_id, spans in by_speaker.items():
+        unsafe = overlap_diarization.unsafe_speaker_audio_indexes(segs)
+        by_speaker: dict[
+            uuid.UUID,
+            tuple[int | None, list[tuple[int, int]]],
+        ] = {}
+        for index, seg in enumerate(segs):
+            if seg.speaker_id is not None and index not in unsafe:
+                channel_index, spans = by_speaker.setdefault(
+                    seg.speaker_id,
+                    (seg.channel_index, []),
+                )
+                if channel_index != seg.channel_index:
+                    channel_index = None
+                    by_speaker[seg.speaker_id] = (channel_index, spans)
+                spans.append((seg.start_ms, seg.end_ms))
+        for speaker_id, (channel_index, spans) in by_speaker.items():
             if (media.id, speaker_id) in fresh:
                 continue
+            proxy_path = (
+                proxy_path_for.get((media.id, channel_index))
+                if channel_index is not None
+                else None
+            ) or proxy_path_for.get(media.id)
+            if proxy_path is None:
+                continue
+            proxy_duration_ms = _proxy_duration_ms(proxy_path)
             spans = _clamp_spans(spans, proxy_duration_ms)
             if not spans:
                 continue
@@ -158,14 +198,25 @@ async def run_matching(
     project_id: uuid.UUID,
     engine: EmbeddingEngine,
     secrets: Secrets,
-    proxy_path_for: dict[uuid.UUID, Path],
+    proxy_path_for: dict[uuid.UUID | tuple[uuid.UUID, int], Path],
     params: dict,
+    *,
+    producer_job_id: uuid.UUID | None = None,
+    route_decision_id: uuid.UUID | None = None,
+    evaluation_run_id: uuid.UUID | None = None,
     progress=None,
 ) -> dict:
     threshold = float(params.get("distance_threshold", DEFAULT_DISTANCE_THRESHOLD))
     model_id = engine.id
 
-    pending = await collect_pending(session, project_id, model_id, proxy_path_for)
+    pending = await collect_pending(
+        session,
+        project_id,
+        model_id,
+        engine.version,
+        evaluation_run_id,
+        proxy_path_for,
+    )
     if not pending:
         return {"embedded": 0, "matched": 0, "new_global_speakers": 0}
 
@@ -242,6 +293,7 @@ async def run_matching(
             )
             session.add(g)
             await session.flush()
+            await identities_svc.ensure_global_identity(session, g)
             cluster_to_global[label] = g.id
             new_globals += 1
         for p, label in zip(unassigned, labels, strict=False):
@@ -258,6 +310,9 @@ async def run_matching(
                 global_speaker_id=global_id,
                 vector=item.vector.tolist(),
                 model_id=model_id,
+                model_version=engine.version,
+                producer_job_id=producer_job_id,
+                route_decision_id=route_decision_id,
                 speech_seconds=item.speech_seconds,
                 stale=False,
             )
@@ -266,6 +321,18 @@ async def run_matching(
             touched_globals.add(global_id)
             speaker = await session.get(Speaker, item.speaker_id)
             if speaker is not None:
+                global_speaker = await session.get(GlobalSpeaker, global_id)
+                if global_speaker is not None:
+                    await identities_svc.assign_speaker_identity(
+                        session,
+                        speaker,
+                        global_speaker,
+                        actor=f"engine:{model_id}",
+                        source=MatchSource.AUTOMATIC,
+                        threshold=threshold,
+                        model_id=model_id,
+                        reason="Automatic speaker embedding match",
+                    )
                 speaker.global_speaker_id = global_id
     await session.flush()
 

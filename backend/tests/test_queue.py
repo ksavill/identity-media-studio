@@ -1,10 +1,12 @@
 import uuid
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from studio.db.models import Job, JobStatus, JobType, Lane, Project
 from studio.jobs import queue
+from studio.services.processing_quotas import ProcessingQuotaExceeded
 from tests.conftest import make_test_app, requires_db
 
 pytestmark = requires_db
@@ -30,6 +32,71 @@ async def test_enqueue_claim_complete(session_factory):
         job = await session.get(Job, job_id)
         assert job.status == JobStatus.SUCCEEDED
         assert job.progress == 1.0
+
+
+async def test_processing_quota_counts_root_submissions_not_pipeline_children(
+    session_factory,
+):
+    async with session_factory() as session:
+        project = Project(
+            name="quota-roots",
+            settings={
+                "processing_quota": {
+                    "max_active_submissions": 1,
+                    "max_daily_submissions": 2,
+                }
+            },
+        )
+        session.add(project)
+        await session.flush()
+        root = await queue.enqueue(
+            session,
+            type=JobType.INGEST,
+            project_id=project.id,
+        )
+        child = await queue.enqueue(
+            session,
+            type=JobType.DIARIZE,
+            project_id=project.id,
+            internal_chain=True,
+        )
+        await session.commit()
+        root_id = root.id
+        child_id = child.id
+        assert root.payload["_submission"]["root"] is True
+        assert "_submission" not in child.payload
+
+    async with session_factory() as session:
+        with pytest.raises(ProcessingQuotaExceeded) as blocked:
+            await queue.enqueue(
+                session,
+                type=JobType.INGEST,
+                project_id=project.id,
+            )
+        assert blocked.value.dimension == "active submissions"
+        await session.rollback()
+
+    async with session_factory() as session:
+        await queue.complete(session, root_id)
+        second = await queue.enqueue(
+            session,
+            type=JobType.INGEST,
+            project_id=project.id,
+        )
+        await session.commit()
+        second_id = second.id
+
+    async with session_factory() as session:
+        await queue.complete(session, second_id)
+        with pytest.raises(ProcessingQuotaExceeded) as blocked:
+            await queue.enqueue(
+                session,
+                type=JobType.INGEST,
+                project_id=project.id,
+            )
+        assert blocked.value.dimension == "daily submissions"
+        await session.rollback()
+        assert await session.get(Job, child_id) is not None
 
 
 async def test_lanes_and_priority(session_factory):
@@ -85,6 +152,63 @@ async def test_fail_retries_then_fails(session_factory):
         assert job.error_is_transient is True
 
 
+async def test_provider_retry_policy_delays_and_allow_lists_automatic_retry(session_factory):
+    async with session_factory() as session:
+        job = await queue.enqueue(
+            session,
+            type=JobType.INGEST,
+            max_attempts=4,
+            payload={
+                "_provider_retry": {
+                    "max_attempts": 4,
+                    "retry_base_seconds": 5,
+                    "retry_max_seconds": 20,
+                    "retryable_error_codes": ["provider_rate_limited"],
+                    "provider_keys": ["hosted-test"],
+                }
+            },
+        )
+        await session.commit()
+        job_id = job.id
+
+    async with session_factory() as session:
+        await queue.claim_next(session, Lane.CPU, "w")
+    async with session_factory() as session:
+        before = datetime.now(UTC)
+        await queue.fail(
+            session,
+            job_id,
+            "provider returned 429",
+            error_code="provider_rate_limited",
+            transient=True,
+        )
+        delayed = await session.get(Job, job_id)
+        assert delayed.status == JobStatus.QUEUED
+        assert delayed.available_at >= before
+        assert (delayed.available_at - before).total_seconds() >= 4.5
+
+    async with session_factory() as session:
+        assert await queue.claim_next(session, Lane.CPU, "too-early") is None
+        delayed = await session.get(Job, job_id)
+        delayed.available_at = datetime.now(UTC)
+        await session.commit()
+    async with session_factory() as session:
+        claimed = await queue.claim_next(session, Lane.CPU, "w")
+        assert claimed is not None and claimed.id == job_id
+    async with session_factory() as session:
+        await queue.fail(
+            session,
+            job_id,
+            "a different transient failure",
+            error_code="service_temporarily_unavailable",
+            transient=True,
+        )
+        blocked = await session.get(Job, job_id)
+        assert blocked.status == JobStatus.FAILED
+        assert blocked.attempts == 2
+        assert blocked.max_attempts == 4
+
+
 async def test_permanent_failure_does_not_consume_automatic_retry(session_factory):
     async with session_factory() as session:
         job = await queue.enqueue(session, type=JobType.INGEST)
@@ -107,6 +231,31 @@ async def test_permanent_failure_does_not_consume_automatic_retry(session_factor
         assert failed.max_attempts == 2
         assert failed.error_code == "missing_asset"
         assert failed.error_remediation == "Re-upload the source."
+
+
+async def test_external_job_text_replaces_postgres_invalid_nul(session_factory):
+    async with session_factory() as session:
+        job = await queue.enqueue(session, type=JobType.INGEST)
+        await session.commit()
+        job_id = job.id
+    async with session_factory() as session:
+        await queue.claim_next(session, Lane.CPU, "w")
+    async with session_factory() as session:
+        await queue.update_progress(session, job_id, 0.5, "native\x00progress")
+    async with session_factory() as session:
+        await queue.fail(
+            session,
+            job_id,
+            "native\x00error",
+            error_code="native\x00failure",
+            remediation="retry\x00the stage",
+        )
+    async with session_factory() as session:
+        failed = await session.get(Job, job_id)
+        assert failed.progress_message == "native\ufffdprogress"
+        assert failed.error == "native\ufffderror"
+        assert failed.error_code == "native\ufffdfailure"
+        assert failed.error_remediation == "retry\ufffdthe stage"
 
 
 async def test_cancel_running_job_raises_in_progress(session_factory):
@@ -311,9 +460,7 @@ async def test_jobs_api_surfaces_failure_details_and_retries(session_factory):
 
             unresolved = await client.get("/api/v1/jobs?status=failed&limit=50")
             assert all(item["id"] != str(job_id) for item in unresolved.json())
-            history = await client.get(
-                "/api/v1/jobs?status=failed&include_resolved=true&limit=50"
-            )
+            history = await client.get("/api/v1/jobs?status=failed&include_resolved=true&limit=50")
             assert any(item["id"] == str(job_id) for item in history.json())
 
             response = await client.post(f"/api/v1/jobs/{job_id}/retry")

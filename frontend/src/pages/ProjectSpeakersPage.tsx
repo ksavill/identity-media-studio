@@ -13,12 +13,19 @@ import type {
   SpeakerOut,
   SpeakerSegmentOut,
   SpeakerStatsOut,
+  VoiceAppearanceSimilarityOut,
+  VoiceProfileOut,
 } from '../lib/api'
 import { useProjectScope } from '../lib/projectScope'
 import { msToClock } from '../lib/format'
 import { AuditionButton } from '../components/AuditionButton'
 import { Empty, ErrorNote, Loading, PageHeader } from '../components/bits'
+import { ConfirmDialog } from '../components/Dialog'
 import { showToast } from '../lib/toast'
+import { useUiState } from '../lib/uiState'
+
+type SpeakerSortField = 'duration' | 'segments' | 'name'
+type SpeakerSortDir = 'desc' | 'asc'
 
 function similarity(distance: number): string {
   return `${Math.round((1 - Math.min(Math.max(distance, 0), 1)) * 100)}%`
@@ -29,6 +36,8 @@ export function ProjectSpeakersPage() {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [sortField, setSortField] = useUiState<SpeakerSortField>('projectSpeakers.sortField', 'duration')
+  const [sortDir, setSortDir] = useUiState<SpeakerSortDir>('projectSpeakers.sortDir', 'desc')
 
   const speakers = useQuery({
     queryKey: ['speakers', projectId],
@@ -71,8 +80,21 @@ export function ProjectSpeakersPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     const all = speakers.data ?? []
-    return q ? all.filter((speaker) => speaker.label.toLowerCase().includes(q) || (speaker.notes ?? '').toLowerCase().includes(q)) : all
-  }, [search, speakers.data])
+    const hits = q
+      ? all.filter((speaker) => speaker.label.toLowerCase().includes(q) || (speaker.notes ?? '').toLowerCase().includes(q))
+      : [...all]
+    const direction = sortDir === 'desc' ? -1 : 1
+    hits.sort((a, b) => {
+      if (sortField === 'name') return direction * a.label.localeCompare(b.label)
+      const statA = statsById.get(a.id)
+      const statB = statsById.get(b.id)
+      const valueA = sortField === 'segments' ? (statA?.segment_count ?? 0) : (statA?.speech_ms ?? 0)
+      const valueB = sortField === 'segments' ? (statB?.segment_count ?? 0) : (statB?.speech_ms ?? 0)
+      if (valueA !== valueB) return direction * (valueA - valueB)
+      return a.label.localeCompare(b.label)
+    })
+    return hits
+  }, [search, speakers.data, statsById, sortField, sortDir])
   const selected = filtered.find((speaker) => speaker.id === selectedId) ?? filtered[0] ?? null
   const globalById = new Map((globalSpeakers.data ?? []).map((speaker) => [speaker.id, speaker]))
 
@@ -111,12 +133,33 @@ export function ProjectSpeakersPage() {
 
       {(speakers.data ?? []).length === 0 ? (
         <Empty>
-          No speakers in this project yet. Diarize media in the <Link className="text-violet-300 hover:underline" to={`/projects/${projectId}`}>library</Link> first.
+          No speakers in this project yet. Diarize media in the <Link className="text-violet-300 underline underline-offset-2" to={`/projects/${projectId}`}>library</Link> first.
         </Empty>
       ) : (
         <div className="grid gap-5 lg:grid-cols-[19rem_1fr]">
           <aside>
-            <input className="input mb-3" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter project speakers…" />
+            <input className="input mb-2" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter project speakers…" />
+            <div className="mb-3 flex items-center gap-1.5">
+              <select
+                className="input min-w-0 flex-1"
+                aria-label="Sort speakers by"
+                value={sortField}
+                onChange={(event) => setSortField(event.target.value as SpeakerSortField)}
+              >
+                <option value="duration">Total duration</option>
+                <option value="segments">Segments</option>
+                <option value="name">Name</option>
+              </select>
+              <button
+                type="button"
+                className="btn shrink-0 px-2.5"
+                aria-label={sortDir === 'desc' ? 'Sorted descending — switch to ascending' : 'Sorted ascending — switch to descending'}
+                title={sortDir === 'desc' ? 'Descending (largest first)' : 'Ascending (smallest first)'}
+                onClick={() => setSortDir(sortDir === 'desc' ? 'asc' : 'desc')}
+              >
+                {sortDir === 'desc' ? '↓' : '↑'}
+              </button>
+            </div>
             <div className="space-y-1.5">
               {filtered.map((speaker) => {
                 const global = speaker.global_speaker_id ? globalById.get(speaker.global_speaker_id) : null
@@ -126,6 +169,7 @@ export function ProjectSpeakersPage() {
                     key={speaker.id}
                     role="button"
                     tabIndex={0}
+                    title={speaker.media_name ?? undefined}
                     className={`flex w-full cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all ${selected?.id === speaker.id ? 'border-violet-400/45 bg-violet-400/10 shadow-sm' : 'border-edge bg-panel hover:border-edge2 hover:bg-panel2'}`}
                     onClick={() => setSelectedId(speaker.id)}
                     onKeyDown={(event) => {
@@ -139,9 +183,8 @@ export function ProjectSpeakersPage() {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium text-zinc-200">{speaker.label}</span>
                       <span className="block truncate text-[11px] text-zinc-500">
-                        {speaker.media_name ? `${speaker.media_name} · ` : ''}
+                        {stat ? `${stat.segment_count} segment${stat.segment_count === 1 ? '' : 's'} · ${msToClock(stat.speech_ms)} · ` : ''}
                         {global ? `Matched to ${global.name}` : 'Local identity'}
-                        {stat ? ` · ${msToClock(stat.speech_ms)} · ${stat.file_count} file${stat.file_count === 1 ? '' : 's'}` : ''}
                       </span>
                     </span>
                     <AuditionButton samplePath={`/speakers/${speaker.id}/sample`} title={`Play a sample of ${speaker.label}`} />
@@ -177,11 +220,14 @@ function ProjectSpeakerDetail({
   const [label, setLabel] = useState(speaker.label)
   const [notes, setNotes] = useState(speaker.notes ?? '')
   const [manualTarget, setManualTarget] = useState('')
+  const [showSimilarVoices, setShowSimilarVoices] = useState(false)
+  const [confirmVoice, setConfirmVoice] = useState(false)
 
   useEffect(() => {
     setLabel(speaker.label)
     setNotes(speaker.notes ?? '')
     setManualTarget('')
+    setShowSimilarVoices(false)
   }, [speaker])
 
   const candidates = useQuery({
@@ -192,6 +238,14 @@ function ProjectSpeakerDetail({
   const segments = useQuery({
     queryKey: ['speaker-segments', speaker.id],
     queryFn: () => api.get<SpeakerSegmentOut[]>(`/speakers/${speaker.id}/segments`),
+  })
+  const similarVoices = useQuery({
+    queryKey: ['speaker-similar-appearances', speaker.id],
+    queryFn: () =>
+      api.get<VoiceAppearanceSimilarityOut[]>(
+        `/speakers/${speaker.id}/similar-appearances?limit=50&max_distance=0.6`,
+      ),
+    enabled: showSimilarVoices,
   })
 
   const segmentsByMedia = useMemo(() => {
@@ -229,9 +283,35 @@ function ProjectSpeakerDetail({
       invalidateIdentity()
     },
   })
+  // One confirmed click, then everything is async: promote to a workspace
+  // person if needed, enroll the profile, and queue scoring that chains
+  // straight into GPU training on the recommended clips. Progress lives in the
+  // jobs bar; curation stays available as an optional refinement.
+  const createVoice = useMutation({
+    mutationFn: async () => {
+      const person = globalSpeaker ?? await api.post<GlobalSpeakerOut>(
+        `/speakers/${speaker.id}/promote-global`,
+        { name: label.trim() || speaker.label },
+      )
+      const profile = await api.post<VoiceProfileOut>('/voice-profiles/from-speaker', {
+        global_speaker_id: person.id,
+        name: `${person.name} voice`,
+        description: `Enrolled from "${person.name}"`,
+      })
+      await api.post(`/voice-profiles/${profile.id}/training-data/scan`, { then_train: true })
+      return profile
+    },
+    onSuccess: (profile) => {
+      setConfirmVoice(false)
+      invalidateIdentity()
+      void queryClient.invalidateQueries({ queryKey: ['voice-profiles'] })
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      showToast('ok', `“${profile.name}” queued — scoring clips, then training. Watch the jobs bar.`)
+    },
+  })
 
   const dirty = label.trim() !== speaker.label || notes !== (speaker.notes ?? '')
-  const identityError = link.error ?? promote.error
+  const identityError = link.error ?? promote.error ?? createVoice.error
 
   return (
     <div className="space-y-4">
@@ -249,11 +329,39 @@ function ProjectSpeakerDetail({
               </div>
             ) : null}
           </div>
-          {globalSpeaker ? (
-            <Link to={`/speakers?speaker=${globalSpeaker.id}`} className="btn">
-              Open {globalSpeaker.name} in registry
-            </Link>
-          ) : <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-xs text-amber-300">Not globally matched</span>}
+          <div className="flex flex-wrap gap-2">
+            {globalSpeaker?.voice_profiles.length ? (
+              <Link
+                to={`/voices?curate=${globalSpeaker.voice_profiles[0].id}`}
+                className="btn btn-accent"
+                title={`${globalSpeaker.name} already has a voice — open it to curate clips or train`}
+              >
+                🎙 Open voice
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-accent"
+                disabled={createVoice.isPending}
+                title={`Enroll ${speaker.label} as a reusable voice and train it automatically`}
+                onClick={() => setConfirmVoice(true)}
+              >
+                {createVoice.isPending ? 'Queuing…' : '🎙 Create RVC voice'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setShowSimilarVoices((current) => !current)}
+            >
+              {showSimilarVoices ? 'Close similar voices' : 'Find similar voices'}
+            </button>
+            {globalSpeaker ? (
+              <Link to={`/speakers?speaker=${globalSpeaker.id}`} className="btn">
+                Open {globalSpeaker.name} in registry
+              </Link>
+            ) : <span className="rounded-full border border-amber-400/25 bg-amber-400/10 px-2.5 py-1 text-xs text-amber-300">Not globally matched</span>}
+          </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <label><span className="label">Display label</span><input className="input" value={label} maxLength={200} onChange={(event) => setLabel(event.target.value)} /></label>
@@ -286,6 +394,59 @@ function ProjectSpeakerDetail({
         </div>
         {save.isError ? <div className="mt-3"><ErrorNote error={save.error} /></div> : null}
       </div>
+
+      {showSimilarVoices ? (
+        <section className="card p-5" aria-label="Similar voice appearances">
+          <div className="text-xs font-semibold tracking-wider text-zinc-400 uppercase">
+            Similar voice appearances
+          </div>
+          <p className="mt-1 text-xs text-zinc-500">
+            Current project occurrences only, compared with a promoted evaluated voice
+            embedding release after current source, asset, and identity
+            checks. Candidate names are shown only for disclosed canonical assignments.
+          </p>
+          {similarVoices.isLoading ? <div className="mt-3"><Loading /></div> : null}
+          {similarVoices.error ? <div className="mt-3"><ErrorNote error={similarVoices.error} /></div> : null}
+          <div className="mt-3 space-y-2">
+            {(similarVoices.data ?? []).map((match) => (
+              <article
+                key={match.speaker_id}
+                className="flex flex-wrap items-center gap-3 rounded border border-edge bg-panel2 px-3 py-2"
+              >
+                <AuditionButton
+                  samplePath={`/speakers/${match.speaker_id}/sample?media_file_id=${match.media_file_id}`}
+                  title={`Play the similar voice in ${match.media_name}`}
+                />
+                <div className="min-w-52 flex-1">
+                  <div className="truncate text-sm font-medium text-zinc-200">
+                    {match.identity_name ?? 'Unidentified voice appearance'}
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    {Math.round(match.confidence * 100)}% similarity · {match.media_name} · {match.model_id}@{match.model_version ?? 'unknown'}
+                  </div>
+                  <div className="text-[10px] text-zinc-600">
+                    evaluated {match.evaluation_run_id.slice(0, 8)} · route {match.source_route_decision_id.slice(0, 8)} · {match.speech_seconds.toFixed(1)}s evidence
+                  </div>
+                </div>
+                {match.identity_id ? (
+                  <Link className="text-xs text-emerald-300 hover:underline" to={`/identities?identity=${match.identity_id}`}>
+                    Open identity
+                  </Link>
+                ) : null}
+                <Link
+                  className="text-xs text-violet-300 hover:underline"
+                  to={`/media/${match.media_file_id}${match.start_ms != null ? `?t=${(match.start_ms / 1000).toFixed(3)}` : ''}`}
+                >
+                  Open occurrence
+                </Link>
+              </article>
+            ))}
+          </div>
+          {!similarVoices.isLoading && !similarVoices.error && !(similarVoices.data ?? []).length ? (
+            <Empty>No compatible voice neighbors in this project.</Empty>
+          ) : null}
+        </section>
+      ) : null}
 
       {!globalSpeaker ? (
         <div className="card p-5">
@@ -443,6 +604,24 @@ function ProjectSpeakerDetail({
           managed centrally.
         </p>
       </div>
+
+      <ConfirmDialog
+        open={confirmVoice}
+        title={`Create a voice from ${speaker.label}?`}
+        description={
+          <>
+            Studio will enroll <span className="font-medium text-zinc-300">{speaker.label}</span> as a
+            reusable workspace voice, score their {stat ? `${msToClock(stat.speech_ms)} of ` : ''}speech,
+            and train an RVC model on the best clips automatically — about 30–60 minutes on the GPU.
+            Everything runs in the background; progress appears in the jobs bar. You can refine which
+            clips train it later from the Voice library.
+          </>
+        }
+        confirmLabel="Create voice"
+        busy={createVoice.isPending}
+        onCancel={() => setConfirmVoice(false)}
+        onConfirm={() => createVoice.mutate()}
+      />
     </div>
   )
 }

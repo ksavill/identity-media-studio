@@ -16,18 +16,32 @@ from studio.db.models import (
     SpeakerEmbedding,
 )
 from studio.engines.base import SegmentDraft
+from studio.services.channel_audio import validate_channel_evidence
+from studio.services.overlap_diarization import validate_overlap_evidence
+from studio.services.word_alignment import validated_word_timings, word_drafts_from_json
 
 # V2 editor's palette — familiar colors, assigned round-robin per project.
 PALETTE = [
-    "#FF5252", "#4CAF50", "#2196F3", "#FFC107", "#9C27B0", "#00BCD4", "#FF9800",
-    "#3F51B5", "#8BC34A", "#E91E63", "#009688", "#673AB7", "#FFEB3B", "#03A9F4",
-    "#FF5722", "#607D8B",
+    "#FF5252",
+    "#4CAF50",
+    "#2196F3",
+    "#FFC107",
+    "#9C27B0",
+    "#00BCD4",
+    "#FF9800",
+    "#3F51B5",
+    "#8BC34A",
+    "#E91E63",
+    "#009688",
+    "#673AB7",
+    "#FFEB3B",
+    "#03A9F4",
+    "#FF5722",
+    "#607D8B",
 ]
 
 
-async def get_or_create_speaker(
-    session: AsyncSession, media: MediaFile, label: str
-) -> Speaker:
+async def get_or_create_speaker(session: AsyncSession, media: MediaFile, label: str) -> Speaker:
     """Return the file-local speaker represented by a diarizer label."""
     stmt = sa.select(Speaker).where(
         Speaker.media_file_id == media.id,
@@ -66,7 +80,9 @@ async def get_or_create_manual_speaker(
     if speaker is None:
         count = (
             await session.execute(
-                sa.select(sa.func.count()).select_from(Speaker).where(Speaker.project_id == project_id)
+                sa.select(sa.func.count())
+                .select_from(Speaker)
+                .where(Speaker.project_id == project_id)
             )
         ).scalar_one()
         speaker = Speaker(
@@ -98,8 +114,10 @@ async def create_revision(
         else None
     )
     diarized = (
-        previous.has_diarization if previous is not None else bool(drafts)
-    ) if has_diarization is None else has_diarization
+        (previous.has_diarization if previous is not None else bool(drafts))
+        if has_diarization is None
+        else has_diarization
+    )
     transcribed = (
         any(bool((draft.text or "").strip()) for draft in drafts)
         if has_transcription is None
@@ -130,6 +148,19 @@ async def create_revision(
 
     for draft in sorted(drafts, key=lambda d: d.start_ms):
         speaker = await get_or_create_speaker(session, media, draft.speaker_label)
+        overlap_status, overlap_confidence = validate_overlap_evidence(
+            draft.overlap_status,
+            draft.overlap_confidence,
+        )
+        channel_index, channel_label = validate_channel_evidence(
+            draft.channel_index,
+            draft.channel_label,
+        )
+        words = validated_word_timings(
+            draft.words,
+            segment_start_ms=draft.start_ms,
+            segment_end_ms=draft.end_ms,
+        )
         session.add(
             Segment(
                 revision_id=revision.id,
@@ -137,8 +168,14 @@ async def create_revision(
                 end_ms=draft.end_ms,
                 speaker_id=speaker.id,
                 confidence=draft.confidence,
+                transcription_confidence=draft.transcription_confidence,
+                overlap_status=overlap_status,
+                overlap_confidence=overlap_confidence,
+                channel_index=channel_index,
+                channel_label=channel_label,
                 source=source,
                 text=draft.text,
+                words=words,
             )
         )
     media.current_revision_id = revision.id
@@ -196,6 +233,12 @@ async def restore_revision(
             s.speaker.label if s.speaker else "SPEAKER_00",
             confidence=s.confidence,
             text=s.text,
+            transcription_confidence=s.transcription_confidence,
+            words=word_drafts_from_json(s.words),
+            overlap_status=s.overlap_status,
+            overlap_confidence=s.overlap_confidence,
+            channel_index=s.channel_index,
+            channel_label=s.channel_label,
         )
         for s in old.segments
     ]

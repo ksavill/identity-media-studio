@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { EngineOut, EngineTask, OpenAiProviderStatusOut, SettingsMap } from '../lib/api'
+import { AdvancedSection } from '../components/AdvancedSection'
 import { ErrorNote, Loading, PageHeader, SectionTitle } from '../components/bits'
 import { ConfirmDialog } from '../components/Dialog'
 
@@ -23,8 +24,14 @@ const TASK_ORDER: EngineTask[] = [
   'separation',
   'diarization',
   'asr',
+  'alignment',
+  'restoration',
+  'audio_events',
+  'transcript_safety',
+  'translation',
   'diarize_transcribe',
   'embedding',
+  'semantic_embedding',
   'vc',
   'tts',
 ]
@@ -33,8 +40,19 @@ const TASK_LABELS: Record<EngineTask, string> = {
   separation: 'Source separation',
   diarization: 'Diarization',
   asr: 'Transcription (ASR)',
+  alignment: 'Word forced alignment',
+  restoration: 'Audio restoration',
+  audio_events: 'Audio event detection',
+  transcript_safety: 'Transcript safety screening',
+  translation: 'Transcript translation',
   diarize_transcribe: 'Diarize + transcribe',
   embedding: 'Speaker embedding',
+  semantic_embedding: 'Semantic search embedding',
+  detection: 'Face and object detection',
+  tracking: 'Video face tracking',
+  captioning: 'Image and scene captioning',
+  generation: 'Media generation',
+  replacement: 'Generative replacement',
   vc: 'Voice conversion',
   tts: 'Speech generation (TTS)',
 }
@@ -263,7 +281,7 @@ function ProcessingDefaults({ settings, engines }: { settings: SettingsMap; engi
           {choice('diarization', draftDiarization, 'local', 'Local pyannote')}
           {choice('diarization', draftDiarization, 'openai', 'OpenAI fused API', !openAiFused?.available)}
         </div>
-        <p className="mt-2 text-[11px] text-zinc-500">OpenAI speaker diarization is a fused diarize-and-transcribe call and is used when a project pipeline has transcription enabled.</p>
+        <p className="mt-2 text-[11px] text-zinc-500">Local runs privately on this machine. OpenAI uses your API key in the cloud and is used when transcription is enabled.</p>
       </div>
       <div>
         <div className="mb-2 text-sm font-medium text-zinc-200">Transcription</div>
@@ -271,7 +289,8 @@ function ProcessingDefaults({ settings, engines }: { settings: SettingsMap; engi
           {choice('transcription', draftTranscription, 'local', 'Local faster-whisper', !localAsr?.available)}
           {choice('transcription', draftTranscription, 'openai', 'OpenAI API', !openAiAsr?.available)}
         </div>
-        <p className="mt-2 text-[11px] text-zinc-500">This selection is used by standalone transcription and by local-diarization pipelines.</p>
+        <p className="mt-2 text-[11px] text-zinc-500">Local runs on this machine. OpenAI requires an API key.</p>
+        <p className="mt-1 text-[11px] text-zinc-500">This selection is used by standalone transcription and by local-diarization pipelines.</p>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edge pt-4 lg:col-span-2">
         <div aria-live="polite">
@@ -428,27 +447,28 @@ export function SettingsPage() {
       </section>
 
       <section className="mb-10">
-        <SectionTitle>Engines</SectionTitle>
-        {engines.isLoading ? (
-          <Loading />
-        ) : engines.isError ? (
-          <ErrorNote error={engines.error} />
-        ) : (
-          <div className="space-y-6">
-            {tasks.map((task) => (
-              <div key={task}>
-                <h3 className="mb-2 text-sm font-medium text-zinc-300">
-                  {TASK_LABELS[task] ?? task}
-                </h3>
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                  {(byTask.get(task) ?? []).map((e) => (
-                    <EngineCard key={e.id} engine={e} />
-                  ))}
+        <AdvancedSection id="settings.engines" label="Engine catalog — per-task defaults">
+          {engines.isLoading ? (
+            <Loading />
+          ) : engines.isError ? (
+            <ErrorNote error={engines.error} />
+          ) : (
+            <div className="space-y-6">
+              {tasks.map((task) => (
+                <div key={task}>
+                  <h3 className="mb-2 text-sm font-medium text-zinc-300">
+                    {TASK_LABELS[task] ?? task}
+                  </h3>
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {(byTask.get(task) ?? []).map((e) => (
+                      <EngineCard key={e.id} engine={e} />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </AdvancedSection>
       </section>
     </div>
   )

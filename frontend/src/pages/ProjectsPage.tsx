@@ -6,10 +6,19 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import type { ProjectOut, WorkspaceOverviewOut, WorkspaceProjectOverview } from '../lib/api'
+import type {
+  ProjectOut,
+  ProjectTemplateId,
+  ProjectTemplateOut,
+  WorkspaceOverviewOut,
+  WorkspaceProjectOverview,
+} from '../lib/api'
 import { formatDate, msToClock } from '../lib/format'
+import { useUiState } from '../lib/uiState'
 import { Empty, ErrorNote, Loading, PageHeader } from '../components/bits'
 import { ConfirmDialog } from '../components/Dialog'
+import { OnboardingWizard } from '../components/OnboardingWizard'
+import { GettingStartedChecklist } from '../components/GettingStartedChecklist'
 
 function StatPill({ label, value, to, tone = 'default' }: {
   label: string
@@ -80,18 +89,32 @@ export function ProjectsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [templateId, setTemplateId] = useState<ProjectTemplateId>('general_media')
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
+  const [onboardingDismissed, setOnboardingDismissed] = useUiState('onboarding.dismissed', false)
+  const [checklistDismissed] = useUiState('onboarding.checklist.dismissed', false)
 
   const overview = useQuery({
     queryKey: ['workspace-overview'],
     queryFn: () => api.get<WorkspaceOverviewOut>('/workspace/overview'),
   })
+  const templates = useQuery({
+    queryKey: ['project-templates'],
+    queryFn: () => api.get<ProjectTemplateOut[]>('/project-templates'),
+    staleTime: Infinity,
+  })
+  const selectedTemplate = templates.data?.find((template) => template.id === templateId)
 
   const create = useMutation({
-    mutationFn: () => api.post<ProjectOut>('/projects', { name: name.trim(), description }),
+    mutationFn: () => api.post<ProjectOut>('/projects', {
+      name: name.trim(),
+      description,
+      template_id: templateId,
+    }),
     onSuccess: (project) => {
       setName('')
       setDescription('')
+      setTemplateId('general_media')
       setShowCreate(false)
       void queryClient.invalidateQueries({ queryKey: ['projects'] })
       void queryClient.invalidateQueries({ queryKey: ['workspace-overview'] })
@@ -124,12 +147,27 @@ export function ProjectsPage() {
 
       {showCreate ? (
         <form
-          className="card mb-6 flex flex-wrap items-end gap-3 px-4 py-3"
+          className="card mb-6 grid gap-3 px-4 py-4 md:grid-cols-[14rem_14rem_1fr_auto]"
           onSubmit={(e) => {
             e.preventDefault()
             if (name.trim()) create.mutate()
           }}
         >
+          <div>
+            <label className="label" htmlFor="proj-template">
+              Starting template
+            </label>
+            <select
+              id="proj-template"
+              className="input"
+              value={templateId}
+              onChange={(event) => setTemplateId(event.target.value as ProjectTemplateId)}
+            >
+              {(templates.data ?? []).map((template) => (
+                <option key={template.id} value={template.id}>{template.name}</option>
+              ))}
+            </select>
+          </div>
           <div className="w-56">
             <label className="label" htmlFor="proj-name">
               Name
@@ -158,6 +196,39 @@ export function ProjectsPage() {
           <button type="submit" className="btn btn-accent" disabled={!name.trim() || create.isPending}>
             {create.isPending ? 'Creating…' : 'Create project'}
           </button>
+          {selectedTemplate ? (
+            <div className="rounded border border-edge bg-panel2 p-3 md:col-span-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-zinc-200">
+                  {selectedTemplate.name} · template v{selectedTemplate.version}
+                </span>
+                {selectedTemplate.recommended_media.map((kind) => (
+                  <span className="rounded bg-violet-400/10 px-1.5 py-0.5 text-[9px] uppercase text-violet-300" key={kind}>
+                    {kind}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-1 text-xs text-zinc-500">{selectedTemplate.description}</p>
+              <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[10px] text-zinc-600">
+                <span>
+                  Pipeline: {selectedTemplate.pipeline.isolate_vocals ? 'voice isolation · ' : ''}
+                  {selectedTemplate.pipeline.transcribe ? 'transcription' : 'manual'}
+                  {selectedTemplate.pipeline.speaker_count
+                    ? ` · ${selectedTemplate.pipeline.speaker_count} speakers`
+                    : ''}
+                  {selectedTemplate.pipeline.language
+                    ? ` · ${selectedTemplate.pipeline.language}`
+                    : ''}
+                </span>
+                <span>
+                  Workflow: {selectedTemplate.workflow_name
+                    ? `${selectedTemplate.workflow_name} (${selectedTemplate.workflow_steps.length} steps)`
+                    : 'none'}
+                </span>
+                <span>Review: {selectedTemplate.review_focus.join(' · ')}</span>
+              </div>
+            </div>
+          ) : null}
           {create.isError ? (
             <div className="w-full">
               <ErrorNote error={create.error} />
@@ -201,13 +272,35 @@ export function ProjectsPage() {
       ) : overview.isError ? (
         <ErrorNote error={overview.error} />
       ) : projects.length === 0 ? (
-        <Empty>No projects yet — create one to start.</Empty>
+        onboardingDismissed ? (
+          <Empty
+            action={
+              <>
+                <button type="button" className="btn btn-accent" onClick={() => setShowCreate(true)}>
+                  + New project
+                </button>
+                <button type="button" className="btn" onClick={() => setOnboardingDismissed(false)}>
+                  Restart setup guide
+                </button>
+              </>
+            }
+          >
+            No projects yet — create one to start.
+          </Empty>
+        ) : (
+          <OnboardingWizard onDone={() => setOnboardingDismissed(true)} />
+        )
       ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {projects.map((p) => (
-            <ProjectCard key={p.id} p={p} onDelete={() => setDeleteTarget({ id: p.id, name: p.name })} />
-          ))}
-        </div>
+        <>
+          {!checklistDismissed ? (
+            <GettingStartedChecklist projects={projects} attention={attention} />
+          ) : null}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {projects.map((p) => (
+              <ProjectCard key={p.id} p={p} onDelete={() => setDeleteTarget({ id: p.id, name: p.name })} />
+            ))}
+          </div>
+        </>
       )}
       <ConfirmDialog
         open={!!deleteTarget}

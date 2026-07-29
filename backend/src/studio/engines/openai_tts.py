@@ -3,15 +3,22 @@
 import asyncio
 from pathlib import Path
 
-from studio.engines.base import EngineStatus, Secrets, SpeechEngine
-from studio.services import openai_speech
+from studio.engines.base import (
+    RELEASE_CONFORMANCE,
+    EngineStatus,
+    Secrets,
+    SpeechEngine,
+)
+from studio.services import openai_speech, speech_controls
 
 
 class OpenAiTts(SpeechEngine):
+    release_evaluation = RELEASE_CONFORMANCE
     id = "openai-tts"
     display_name = "OpenAI text to speech (API)"
     local = False
     version = openai_speech.DEFAULT_MODEL
+    speech_control_capabilities = speech_controls.OPENAI_CAPABILITIES
     description = (
         "Generates a controllable carrier performance from a script before RVC applies "
         "the selected target voice."
@@ -36,6 +43,11 @@ class OpenAiTts(SpeechEngine):
                 text=text,
                 voice=str(params.get("voice", "marin")),
                 instructions=str(params.get("instructions", "")),
+                speed=(
+                    float(params["speed"])
+                    if params.get("speed") is not None
+                    else None
+                ),
                 out_path=out_wav,
                 model=openai_speech.DEFAULT_MODEL,
             )

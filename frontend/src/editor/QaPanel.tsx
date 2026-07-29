@@ -1,7 +1,8 @@
-// QA sidebar: overlap/short-segment issues (they degrade clone renders) + the
-// revision history with one-click restore.
+// QA sidebar: audio-edit and caption delivery issues + revision restore.
 
+import { useState } from 'react'
 import type { RevisionOut } from '../lib/api'
+import { ConfirmDialog } from '../components/Dialog'
 import { formatDate } from '../lib/format'
 import type { QaIssue } from './core'
 
@@ -14,7 +15,29 @@ interface Props {
   onRestore(rev: number): void
 }
 
+// Friendly names for every QaIssue kind emitted by core.computeQa.
+const KIND_LABELS: Record<QaIssue['kind'], string> = {
+  detected_overlap: 'Overlap detected',
+  unmarked_overlap: 'Possible unmarked overlap',
+  same_speaker_overlap: 'Speaker overlaps themself',
+  orphan_overlap: 'Overlap missing its partner',
+  short: 'Very short segment',
+  caption_duration: 'Caption timing out of range',
+  caption_line: 'Caption line too long',
+  caption_lines: 'Too many caption lines',
+  caption_speed: 'Caption reads too fast',
+  low_transcription_confidence: 'Low transcription confidence',
+}
+
+function kindLabel(kind: QaIssue['kind']): string {
+  const known: string | undefined = KIND_LABELS[kind]
+  if (known) return known
+  const words = kind.replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 export function QaPanel({ issues, revisions, currentRevisionId, restoring, onJump, onRestore }: Props) {
+  const [confirmRev, setConfirmRev] = useState<number | null>(null)
   return (
     <div className="flex h-full flex-col gap-3 text-sm">
       <div className="min-h-0 flex-1">
@@ -32,7 +55,10 @@ export function QaPanel({ issues, revisions, currentRevisionId, restoring, onJum
         </div>
         <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
           {issues.length === 0 && (
-            <div className="text-xs text-zinc-600">No overlaps or sub-second segments.</div>
+            <div className="text-xs text-zinc-600">
+              No unresolved speaker overlap, duration, caption-layout, reading-speed, or
+              low-ASR-confidence issues.
+            </div>
           )}
           {issues.map((issue) => (
             <button
@@ -41,11 +67,17 @@ export function QaPanel({ issues, revisions, currentRevisionId, restoring, onJum
               className="block w-full rounded border border-edge bg-panel2 px-2 py-1 text-left text-xs hover:border-zinc-600"
             >
               <span
-                className={`mr-1.5 rounded px-1 text-[10px] font-semibold uppercase ${
-                  issue.kind === 'overlap' ? 'bg-amber-400/20 text-amber-300' : 'bg-sky-400/20 text-sky-300'
+                className={`mr-1.5 rounded px-1 text-[10px] font-semibold ${
+                  issue.kind.includes('overlap')
+                    ? 'bg-amber-400/20 text-amber-300'
+                    : issue.kind === 'low_transcription_confidence'
+                      ? 'bg-orange-400/20 text-orange-300'
+                    : issue.kind.startsWith('caption_')
+                      ? 'bg-fuchsia-400/20 text-fuchsia-300'
+                      : 'bg-sky-400/20 text-sky-300'
                 }`}
               >
-                {issue.kind}
+                {kindLabel(issue.kind)}
               </span>
               <span className="text-zinc-400">{issue.detail}</span>
             </button>
@@ -76,7 +108,7 @@ export function QaPanel({ issues, revisions, currentRevisionId, restoring, onJum
                   <button
                     className="shrink-0 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
                     disabled={restoring}
-                    onClick={() => onRestore(r.rev)}
+                    onClick={() => setConfirmRev(r.rev)}
                   >
                     restore
                   </button>
@@ -86,6 +118,21 @@ export function QaPanel({ issues, revisions, currentRevisionId, restoring, onJum
           })}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmRev !== null}
+        title="Restore this revision?"
+        description={confirmRev !== null
+          ? `Segments will revert to revision r${confirmRev}. Any local unsaved edits will be replaced.`
+          : undefined}
+        confirmLabel="Restore revision"
+        tone="danger"
+        onCancel={() => setConfirmRev(null)}
+        onConfirm={() => {
+          if (confirmRev === null) return
+          onRestore(confirmRev)
+          setConfirmRev(null)
+        }}
+      />
     </div>
   )
 }

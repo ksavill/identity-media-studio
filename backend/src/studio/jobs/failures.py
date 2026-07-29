@@ -46,7 +46,10 @@ def classify_exception(exc: Exception) -> FailureInfo:
             "The provider rate limit was reached. Studio will retry automatically.",
             transient=True,
         )
-    if any(marker in lowered for marker in ("returned 500", "returned 502", "returned 503", "returned 504")):
+    if any(
+        marker in lowered
+        for marker in ("returned 500", "returned 502", "returned 503", "returned 504")
+    ):
         return FailureInfo(
             "provider_unavailable",
             message,
@@ -71,7 +74,10 @@ def classify_exception(exc: Exception) -> FailureInfo:
             message,
             "Review the job inputs and related media state before retrying.",
         )
-    if any(marker in lowered for marker in ("not found", "no source asset", "no proxy asset", "no master asset")):
+    if any(
+        marker in lowered
+        for marker in ("not found", "no source asset", "no proxy asset", "no master asset")
+    ):
         return FailureInfo(
             "missing_input",
             message,

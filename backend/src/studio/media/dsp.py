@@ -20,7 +20,8 @@ def write_wav(path: Path, data: np.ndarray, sample_rate: int) -> None:
 
 
 def concatenate_wav_slices(
-    slices: list[tuple[Path, int, int]], output: Path
+    slices: list[tuple[Path, int, int] | tuple[Path, int, int, int | None]],
+    output: Path,
 ) -> tuple[int, int]:
     """Read only requested millisecond ranges and write one concatenated WAV.
 
@@ -29,18 +30,20 @@ def concatenate_wav_slices(
     """
     parts: list[np.ndarray] = []
     sample_rate: int | None = None
-    channels: int | None = None
     with ExitStack() as stack:
         sources: dict[Path, sf.SoundFile] = {}
-        for path, start_ms, end_ms in slices:
+        for item in slices:
+            path, start_ms, end_ms = item[:3]
+            channel_index = item[3] if len(item) == 4 else None
             source = sources.get(path)
             if source is None:
                 source = stack.enter_context(sf.SoundFile(str(path), mode="r"))
                 sources[path] = source
             if sample_rate is None:
                 sample_rate = int(source.samplerate)
-                channels = int(source.channels)
-            if source.samplerate != sample_rate or source.channels != channels:
+            if source.samplerate != sample_rate:
+                continue
+            if channel_index is not None and not 0 <= channel_index < source.channels:
                 continue
             start = max(0, int(start_ms / 1000 * sample_rate))
             end = min(int(end_ms / 1000 * sample_rate), len(source))
@@ -49,6 +52,11 @@ def concatenate_wav_slices(
             source.seek(start)
             part = source.read(end - start, dtype="float32", always_2d=True)
             if part.size:
+                part = (
+                    part[:, channel_index : channel_index + 1]
+                    if channel_index is not None
+                    else part.mean(axis=1, keepdims=True)
+                )
                 parts.append(part)
     if not parts or sample_rate is None:
         raise ValueError("no readable audio found for the selected speaker segments")
@@ -108,7 +116,9 @@ def splice_with_crossfade(
         fade_in = np.sin(t)
         fade_out = np.cos(t)
         span[:fade] = span[:fade] * fade_in + base[start : start + fade] * fade_out
-        span[n - fade :] = span[n - fade :] * fade_in[::-1] + base[end - fade : end] * fade_out[::-1]
+        span[n - fade :] = (
+            span[n - fade :] * fade_in[::-1] + base[end - fade : end] * fade_out[::-1]
+        )
     base[start:end] = span
 
 

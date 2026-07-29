@@ -35,11 +35,24 @@ async def render_replacement(
     secrets: Secrets,
     work_dir: Path,
     out_path: Path,
+    target_channel_index: int | None = None,
     progress=None,
 ) -> dict:
     """Renders out_path; returns the QA/provenance report for the asset meta."""
     opts = {**DEFAULTS, **(params or {})}
     base, sr = dsp.read_wav(vocal_stem)
+    if target_channel_index is not None and (
+        not 0 <= target_channel_index < base.shape[1]
+    ):
+        raise RuntimeError(
+            f"target channel {target_channel_index + 1} is unavailable in "
+            f"the {base.shape[1]}-channel source"
+        )
+    replacement_base = (
+        base[:, target_channel_index : target_channel_index + 1]
+        if target_channel_index is not None
+        else base
+    )
     total_ms = int(base.shape[0] / sr * 1000)
 
     spans, skipped_short = dsp.plan_spans(
@@ -61,12 +74,14 @@ async def render_replacement(
     prepared: list[tuple[int, int, np.ndarray, Path]] = []
     for i, (start_ms, end_ms) in enumerate(spans):
         if progress:
-            await progress(0.1 + 0.7 * i / max(len(spans), 1), f"converting span {i + 1}/{len(spans)}")
+            await progress(
+                0.1 + 0.7 * i / max(len(spans), 1), f"converting span {i + 1}/{len(spans)}"
+            )
         a = int(start_ms / 1000 * sr)
         b = min(int(end_ms / 1000 * sr), base.shape[0])
         if b - a <= fade_samples * 2:
             continue
-        span_src = base[a:b]
+        span_src = replacement_base[a:b]
         src_path = work_dir / f"span_{i}_src.wav"
         out_span = work_dir / f"span_{i}_vc.wav"
         dsp.write_wav(src_path, span_src, sr)
@@ -96,10 +111,10 @@ async def render_replacement(
             raise RuntimeError(
                 f"VC engine returned {conv_sr} Hz for {sr} Hz input (contract violation)"
             )
-        converted = dsp.to_channels(converted, base.shape[1])
+        converted = dsp.to_channels(converted, replacement_base.shape[1])
         converted = dsp.fit_length(converted, b - a)
         converted = dsp.match_rms(converted, dsp.rms(span_src))
-        dsp.splice_with_crossfade(base, converted, a, fade_samples)
+        dsp.splice_with_crossfade(replacement_base, converted, a, fade_samples)
         converted_count += 1
 
     if instrumental_stem is not None:
@@ -124,6 +139,10 @@ async def render_replacement(
         "skipped_overlaps": [[s, e] for s, e in skipped_overlaps],
         "overlap_policy": opts["overlap_policy"],
         "crossfade_ms": opts["crossfade_ms"],
+        "target_channel_index": target_channel_index,
+        "target_channel_number": (
+            target_channel_index + 1 if target_channel_index is not None else None
+        ),
     }
 
 
@@ -136,7 +155,6 @@ def build_manifest(
     params: dict,
     report: dict,
     profile_name: str,
-    consent_type: str,
 ) -> dict:
     """Provenance manifest stored in asset meta and shipped with exports (§8)."""
     return {
@@ -146,7 +164,6 @@ def build_manifest(
         "engines": engines,
         "params": params,
         "voice_profile": profile_name,
-        "consent_type": consent_type,
         "report": report,
         "generated_by": "studio-v4",
         "synthetic_speech": True,

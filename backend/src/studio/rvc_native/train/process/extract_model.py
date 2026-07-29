@@ -42,9 +42,7 @@ def extract_model(
         os.makedirs(model_dir, exist_ok=True)
 
         if os.path.exists(os.path.join(model_dir, "model_info.json")):
-            with open(
-                os.path.join(model_dir, "model_info.json"), "r", encoding="utf-8"
-            ) as f:
+            with open(os.path.join(model_dir, "model_info.json"), "r", encoding="utf-8") as f:
                 data = json.load(f)
                 dataset_length = data.get("total_dataset_duration", None)
                 embedder_model = data.get("embedder_model", None)
@@ -55,9 +53,7 @@ def extract_model(
         model_author = "Studio"
 
         opt = OrderedDict(
-            weight={
-                key: value.half() for key, value in ckpt.items() if "enc_q" not in key
-            }
+            weight={key: value.half() for key, value in ckpt.items() if "enc_q" not in key}
         )
         opt["config"] = [
             hps.data.filter_length // 2 + 1,
@@ -99,9 +95,7 @@ def extract_model(
 
         torch.save(
             replace_keys_in_dict(
-                replace_keys_in_dict(
-                    opt, ".parametrizations.weight.original1", ".weight_v"
-                ),
+                replace_keys_in_dict(opt, ".parametrizations.weight.original1", ".weight_v"),
                 ".parametrizations.weight.original0",
                 ".weight_g",
             ),

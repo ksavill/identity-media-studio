@@ -13,7 +13,6 @@ export interface KeyHandlers {
   audition(): void
   deleteSelected(): void
   nudge(edge: 'start' | 'end', deltaMs: number): void
-  seekBy(seconds: number): void
   assignLabelIndex(index: number): void
   clearSelection(): void
   zoomIn(): void
@@ -84,11 +83,12 @@ export const KEY_HELP: Array<[string, string]> = [
   ['M', 'merge with next same-speaker'],
   ['A', 'add segment at playhead'],
   ['E', 'audition selected segment'],
-  ['Del', 'delete selected'],
+  ['Del / Backspace', 'delete selected'],
+  ['Esc', 'clear selection'],
   ['← / →', 'nudge start ±50ms (Shift: 10ms, Alt: end)'],
   ['1–9', 'assign speaker N to selected'],
   ['+ / − / 0', 'zoom rails in / out / fit'],
-  ['Ctrl+scroll', 'zoom rails at cursor'],
-  ['Ctrl+Z / Y', 'undo / redo'],
+  ['Scroll over timeline', 'zoom rails at cursor'],
+  ['Ctrl+Z / Y', 'undo / redo (Ctrl+Shift+Z)'],
   ['Ctrl+S', 'save revision'],
 ]

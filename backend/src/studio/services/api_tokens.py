@@ -7,10 +7,28 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from studio.db.models import ApiToken, User
+from studio.db.models import ApiToken, ServiceAccount, User
 
 TOKEN_PREFIX = "studio_pat_"
-VALID_SCOPES = {"projects:read", "projects:write", "processing:write"}
+VALID_SCOPES = {
+    "projects:read",
+    "projects:write",
+    "media:read",
+    "media:write",
+    "processing:write",
+    "rendering:write",
+    "identities:read",
+    "identities:review",
+    "identities:admin",
+    "audit:read",
+    "audit:admin",
+    "storage:read",
+    "storage:admin",
+    "models:read",
+    "models:admin",
+    "automation:read",
+    "automation:write",
+}
 DEFAULT_SCOPES = sorted(VALID_SCOPES)
 
 
@@ -24,7 +42,7 @@ def create_secret() -> str:
 
 async def verify(
     session: AsyncSession, secret: str, *, update_last_used: bool = True
-) -> tuple[ApiToken, User] | None:
+) -> tuple[ApiToken, User | ServiceAccount] | None:
     if not secret.startswith(TOKEN_PREFIX):
         return None
     token = (
@@ -35,13 +53,20 @@ async def verify(
         return None
     if token.expires_at is not None and token.expires_at <= now:
         return None
-    user = await session.get(User, token.created_by_id)
-    if user is None or not user.is_active:
-        return None
+    if token.service_account_id is not None:
+        principal = await session.get(ServiceAccount, token.service_account_id)
+        if principal is None or not principal.is_active:
+            return None
+    else:
+        principal = await session.get(User, token.created_by_id)
+        if principal is None or not principal.is_active:
+            return None
     if update_last_used:
         token.last_used_at = now
+        if isinstance(principal, ServiceAccount):
+            principal.last_used_at = now
         await session.commit()
-    return token, user
+    return token, principal
 
 
 def hash_secret(secret: str) -> str:

@@ -1,16 +1,16 @@
 // Per-speaker rails: one row per label, blocks positioned within the shared
 // viewport. This is the precision editing surface — click to select, drag a
 // block onto another rail to reassign, drag block edges to retime (with
-// snapping), double-click to seek, Ctrl+scroll to zoom.
+// snapping), double-click to seek, and scroll to zoom around the cursor.
 
 import { useRef, useState } from 'react'
 import type {
   DragEvent as ReactDragEvent,
   PointerEvent as ReactPointerEvent,
-  WheelEvent as ReactWheelEvent,
 } from 'react'
 import { hexToRgba, MIN_SEGMENT_MS } from './core'
 import type { EdSeg } from './core'
+import { useTimelineWheelZoom } from './useTimelineWheelZoom'
 
 interface Props {
   segments: EdSeg[]
@@ -39,8 +39,6 @@ interface ResizeState {
   end_ms: number
 }
 
-const MIN_VIEW_MS = 500
-
 export function SpeakerLanes({
   segments, labels, totalMs, selected, colorOf, solo, playheadMs,
   viewStartMs, viewEndMs,
@@ -51,6 +49,7 @@ export function SpeakerLanes({
   const [dropLabel, setDropLabel] = useState<string | null>(null)
   const [resize, setResize] = useState<ResizeState | null>(null)
   const resizeRef = useRef<{ rect: DOMRect; state: ResizeState } | null>(null)
+  const trackRef = useRef<HTMLDivElement>(null)
 
   const span = Math.max(viewEndMs - viewStartMs, 1)
   const toMs = (clientX: number, rect: DOMRect) =>
@@ -119,18 +118,13 @@ export function SpeakerLanes({
     setResize(null)
   }
 
-  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    if (!event.ctrlKey) return
-    event.preventDefault()
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const centerMs = toMs(event.clientX, rect)
-    const factor = event.deltaY > 0 ? 1.3 : 1 / 1.3
-    const nextSpan = Math.min(Math.max(span * factor, MIN_VIEW_MS), totalMs)
-    const ratio = (centerMs - viewStartMs) / span
-    const start = Math.max(0, Math.min(centerMs - nextSpan * ratio, totalMs - nextSpan))
-    onViewportChange(Math.round(start), Math.round(start + nextSpan))
-  }
+  useTimelineWheelZoom({
+    targetRef: trackRef,
+    totalMs,
+    viewStartMs,
+    viewEndMs,
+    onViewportChange,
+  })
 
   if (labels.length === 0) {
     return <div className="px-3 py-4 text-xs text-zinc-600">No speaker rails yet — add a speaker above to begin annotating.</div>
@@ -191,7 +185,11 @@ export function SpeakerLanes({
       </div>
 
       {/* track column — every time-positioned element lives in this box */}
-      <div className="relative min-w-0 flex-1 space-y-1" onWheel={handleWheel}>
+      <div
+        ref={trackRef}
+        className="relative min-w-0 flex-1 space-y-1"
+        title="Scroll to zoom the timeline around the cursor"
+      >
         {labels.map((label) => {
           const dimmed = solo.size > 0 && !solo.has(label)
           return (
@@ -264,11 +262,19 @@ export function SpeakerLanes({
                         left: `${((live.start_ms - viewStartMs) / span) * 100}%`,
                         width: `${Math.max(((live.end_ms - live.start_ms) / span) * 100, 0.25)}%`,
                         backgroundColor: color,
+                        backgroundImage: s.overlap_status === 'none'
+                          ? undefined
+                          : 'repeating-linear-gradient(135deg, transparent 0 5px, rgba(255,255,255,0.32) 5px 7px)',
                       }}
-                      title={`${label} · ${(live.start_ms / 1000).toFixed(2)}–${(live.end_ms / 1000).toFixed(2)}s · drag to another rail, drag edges to retime${s.text ? `\n${s.text}` : ''}`}
-                      aria-label={`${label}, ${(live.start_ms / 1000).toFixed(2)} to ${(live.end_ms / 1000).toFixed(2)} seconds${s.text ? `, ${s.text}` : ''}`}
+                      title={`${label}${s.channel_label ? ` · ${s.channel_label}` : ''} · ${(live.start_ms / 1000).toFixed(2)}–${(live.end_ms / 1000).toFixed(2)}s · drag to another rail, drag edges to retime${s.text ? `\n${s.text}` : ''}`}
+                      aria-label={`${label}${s.channel_label ? `, ${s.channel_label}` : ''}, ${(live.start_ms / 1000).toFixed(2)} to ${(live.end_ms / 1000).toFixed(2)} seconds${s.text ? `, ${s.text}` : ''}`}
                       aria-pressed={s.eid === selected}
                     >
+                      {s.overlap_status !== 'none' ? (
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden text-[8px] font-black tracking-wide text-white/90">
+                          OV <span className="sr-only">{s.overlap_status}</span>
+                        </span>
+                      ) : null}
                       <div
                         className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize rounded-l-sm opacity-0 transition-opacity group-hover/seg:opacity-100 group-hover/seg:bg-white/50"
                         onPointerDown={beginResize(s, 'start')}

@@ -36,9 +36,7 @@ class ResBlock(torch.nn.Module):
     A residual block module that applies a series of 1D convolutional layers with residual connections.
     """
 
-    def __init__(
-        self, channels: int, kernel_size: int = 3, dilations: Tuple[int] = (1, 3, 5)
-    ):
+    def __init__(self, channels: int, kernel_size: int = 3, dilations: Tuple[int] = (1, 3, 5)):
         """
         Initializes the ResBlock.
 
@@ -224,9 +222,7 @@ class ResidualCouplingLayer(torch.nn.Module):
             p_dropout=p_dropout,
             gin_channels=gin_channels,
         )
-        self.post = torch.nn.Conv1d(
-            hidden_channels, self.half_channels * (2 - mean_only), 1
-        )
+        self.post = torch.nn.Conv1d(hidden_channels, self.half_channels * (2 - mean_only), 1)
         self.post.weight.data.zero_()
         self.post.bias.data.zero_()
 

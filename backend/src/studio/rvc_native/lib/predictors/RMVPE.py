@@ -69,9 +69,7 @@ class ResEncoderBlock(nn.Module):
         momentum (float): Momentum for batch normalization.
     """
 
-    def __init__(
-        self, in_channels, out_channels, kernel_size, n_blocks=1, momentum=0.01
-    ):
+    def __init__(self, in_channels, out_channels, kernel_size, n_blocks=1, momentum=0.01):
         super(ResEncoderBlock, self).__init__()
         self.n_blocks = n_blocks
         self.conv = nn.ModuleList()
@@ -122,9 +120,7 @@ class Encoder(nn.Module):
         self.latent_channels = []
         for i in range(self.n_encoders):
             self.layers.append(
-                ResEncoderBlock(
-                    in_channels, out_channels, kernel_size, n_blocks, momentum=momentum
-                )
+                ResEncoderBlock(in_channels, out_channels, kernel_size, n_blocks, momentum=momentum)
             )
             self.latent_channels.append([out_channels, in_size])
             in_channels = out_channels
@@ -158,9 +154,7 @@ class Intermediate(nn.Module):
         super(Intermediate, self).__init__()
         self.n_inters = n_inters
         self.layers = nn.ModuleList()
-        self.layers.append(
-            ResEncoderBlock(in_channels, out_channels, None, n_blocks, momentum)
-        )
+        self.layers.append(ResEncoderBlock(in_channels, out_channels, None, n_blocks, momentum))
         for _ in range(self.n_inters - 1):
             self.layers.append(
                 ResEncoderBlock(out_channels, out_channels, None, n_blocks, momentum)
@@ -275,9 +269,7 @@ class DeepUnet(nn.Module):
             inter_layers,
             n_blocks,
         )
-        self.decoder = Decoder(
-            self.encoder.out_channel, en_de_layers, kernel_size, n_blocks
-        )
+        self.decoder = Decoder(self.encoder.out_channel, en_de_layers, kernel_size, n_blocks)
 
     def forward(self, x):
         x, concat_tensors = self.encoder(x)
@@ -328,9 +320,7 @@ class E2E(nn.Module):
                 nn.Sigmoid(),
             )
         else:
-            self.fc = nn.Sequential(
-                nn.Linear(3 * N_MELS, N_CLASS), nn.Dropout(0.25), nn.Sigmoid()
-            )
+            self.fc = nn.Sequential(nn.Linear(3 * N_MELS, N_CLASS), nn.Dropout(0.25), nn.Sigmoid())
 
     def forward(self, mel):
         mel = mel.transpose(-1, -2).unsqueeze(1)
@@ -392,9 +382,7 @@ class MelSpectrogram(torch.nn.Module):
         hop_length_new = int(np.round(self.hop_length * speed))
         keyshift_key = str(keyshift) + "_" + str(audio.device)
         if keyshift_key not in self.hann_window:
-            self.hann_window[keyshift_key] = torch.hann_window(win_length_new).to(
-                audio.device
-            )
+            self.hann_window[keyshift_key] = torch.hann_window(win_length_new).to(audio.device)
         fft = torch.stft(
             audio,
             n_fft=n_fft_new,
@@ -435,9 +423,7 @@ class RMVPE0Predictor:
         self.model = model
         self.resample_kernel = {}
         self.device = device
-        self.mel_extractor = MelSpectrogram(
-            N_MELS, 16000, 1024, 160, None, 30, 8000
-        ).to(device)
+        self.mel_extractor = MelSpectrogram(N_MELS, 16000, 1024, 160, None, 30, 8000).to(device)
         self.model = self.model.to(device)
         cents_mapping = 20 * np.arange(N_CLASS) + 1997.3794084376191
         self.cents_mapping = np.pad(cents_mapping, (4, 4))
@@ -453,9 +439,7 @@ class RMVPE0Predictor:
             n_frames = mel.shape[-1]
             # print('n_frames', n_frames)
             # print('mel shape before padding', mel.shape)
-            mel = F.pad(
-                mel, (0, 32 * ((n_frames - 1) // 32 + 1) - n_frames), mode="reflect"
-            )
+            mel = F.pad(mel, (0, 32 * ((n_frames - 1) // 32 + 1) - n_frames), mode="reflect")
             # print('mel shape after padding', mel.shape)
 
             output_chunks = []
@@ -464,9 +448,7 @@ class RMVPE0Predictor:
                 # print('chunk @', start)
                 end = min(start + chunk_size, pad_frames)
                 mel_chunk = mel[..., start:end]
-                assert (
-                    mel_chunk.shape[-1] % 32 == 0
-                ), "chunk_size must be divisible by 32"
+                assert mel_chunk.shape[-1] % 32 == 0, "chunk_size must be divisible by 32"
                 # print(' before padding', mel_chunk.shape)
                 # mel_chunk = F.pad(mel_chunk, (320, 320), mode="reflect")
                 # print(' after padding', mel_chunk.shape)

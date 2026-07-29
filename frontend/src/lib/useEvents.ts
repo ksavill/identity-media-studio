@@ -4,7 +4,7 @@ import { api, API_BASE, getSessionExpired, subscribeSessionState } from './api'
 
 /** One event from the /events SSE stream. */
 export interface StudioEvent {
-  kind: string // 'job' | 'media' | 'revision' | 'render' | 'voice_lab' | 'speakers'
+  kind: string // job, media, revision, render, timeline, review, etc.
   job_id?: string
   media_file_id?: string
   project_id?: string
@@ -102,7 +102,19 @@ export function useEvents(): { events: StudioEvent[]; connected: boolean } {
           break
         case 'render':
           qc.invalidateQueries({ queryKey: ['renders'] })
+          qc.invalidateQueries({ queryKey: ['sequence-renders'] })
+          qc.invalidateQueries({ queryKey: ['edit-project'] })
           if (mediaId) qc.invalidateQueries({ queryKey: ['media', mediaId] })
+          break
+        case 'timeline':
+          qc.invalidateQueries({ queryKey: ['edit-project'] })
+          qc.invalidateQueries({ queryKey: ['timeline-revisions'] })
+          qc.invalidateQueries({ queryKey: ['timeline-revision-comparison'] })
+          qc.invalidateQueries({ queryKey: ['sequence-renders'] })
+          break
+        case 'session':
+          qc.invalidateQueries({ queryKey: ['user-sessions'] })
+          void api.get('/auth/me').catch(() => undefined)
           break
         case 'voice_lab':
           qc.invalidateQueries({ queryKey: ['voice-lab-renders'] })
@@ -112,6 +124,24 @@ export function useEvents(): { events: StudioEvent[]; connected: boolean } {
           qc.invalidateQueries({ queryKey: ['global-speakers'] })
           qc.invalidateQueries({ queryKey: ['segments'] })
           qc.invalidateQueries({ queryKey: ['project-media'] })
+          break
+        case 'review':
+          qc.invalidateQueries({ queryKey: ['reviews'] })
+          if (typeof evt.thread_id === 'string') {
+            qc.invalidateQueries({ queryKey: ['review-comments', evt.thread_id] })
+            qc.invalidateQueries({ queryKey: ['review-activity', evt.thread_id] })
+          }
+          break
+        case 'notification':
+          qc.invalidateQueries({ queryKey: ['notifications'] })
+          qc.invalidateQueries({ queryKey: ['notification-status'] })
+          break
+        case 'presence':
+          if (typeof evt.project_id === 'string') {
+            qc.invalidateQueries({ queryKey: ['presence', evt.project_id] })
+          } else {
+            qc.invalidateQueries({ queryKey: ['presence'] })
+          }
           break
         default:
           break

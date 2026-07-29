@@ -21,9 +21,7 @@ logging.getLogger("faiss").setLevel(logging.WARNING)
 FILTER_ORDER = 5
 CUTOFF_FREQUENCY = 48  # Hz
 SAMPLE_RATE = 16000  # Hz
-bh, ah = signal.butter(
-    N=FILTER_ORDER, Wn=CUTOFF_FREQUENCY, btype="high", fs=SAMPLE_RATE
-)
+bh, ah = signal.butter(N=FILTER_ORDER, Wn=CUTOFF_FREQUENCY, btype="high", fs=SAMPLE_RATE)
 
 
 class AudioProcessor:
@@ -75,8 +73,7 @@ class AudioProcessor:
 
         # Adjust target audio RMS based on the source audio RMS
         adjusted_audio = (
-            target_audio
-            * (torch.pow(rms1, 1 - rate) * torch.pow(rms2, rate - 1)).numpy()
+            target_audio * (torch.pow(rms1, 1 - rate) * torch.pow(rms2, rate - 1)).numpy()
         )
         return adjusted_audio
 
@@ -273,9 +270,7 @@ class Pipeline:
                 # no valid f0 detected
                 up_key = 0
             else:
-                median_f0 = float(
-                    np.median(np.interp(np.arange(len(f0)), valid_f0, f0[valid_f0]))
-                )
+                median_f0 = float(np.median(np.interp(np.arange(len(f0)), valid_f0, f0[valid_f0])))
                 if median_f0 <= 0 or np.isnan(median_f0):
                     up_key = 0
                 else:
@@ -284,11 +279,7 @@ class Pipeline:
                         -limit,
                         min(
                             limit,
-                            int(
-                                np.round(
-                                    12 * np.log2(proposed_pitch_threshold / median_f0)
-                                )
-                            ),
+                            int(np.round(12 * np.log2(proposed_pitch_threshold / median_f0))),
                         ),
                     )
             print("calculated pitch offset:", up_key)
@@ -346,36 +337,24 @@ class Pipeline:
             feats = feats.view(1, -1).to(self.device)
             # extract features
             feats = model(feats)["last_hidden_state"]
-            feats = (
-                model.final_proj(feats[0]).unsqueeze(0) if version == "v1" else feats
-            )
+            feats = model.final_proj(feats[0]).unsqueeze(0) if version == "v1" else feats
             # make a copy for pitch guidance and protection
             feats0 = feats.clone() if pitch_guidance else None
-            if (
-                index
-            ):  # set by parent function, only true if index is available, loaded, and index rate > 0
-                feats = self._retrieve_speaker_embeddings(
-                    feats, index, big_npy, index_rate
-                )
+            if index:  # set by parent function, only true if index is available, loaded, and index rate > 0
+                feats = self._retrieve_speaker_embeddings(feats, index, big_npy, index_rate)
             # feature upsampling
-            feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(
-                0, 2, 1
-            )
+            feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
             # adjust the length if the audio is short
             p_len = min(audio0.shape[0] // self.window, feats.shape[1])
             if pitch_guidance:
-                feats0 = F.interpolate(feats0.permute(0, 2, 1), scale_factor=2).permute(
-                    0, 2, 1
-                )
+                feats0 = F.interpolate(feats0.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
                 pitch, pitchf = pitch[:, :p_len], pitchf[:, :p_len].float()
                 # Pitch protection blending
                 if protect < 0.5:
                     pitchff = pitchf.clone()
                     pitchff[pitchf > 0] = 1
                     pitchff[pitchf < 1] = protect
-                    feats = feats * pitchff.unsqueeze(-1) + feats0 * (
-                        1 - pitchff.unsqueeze(-1)
-                    )
+                    feats = feats * pitchff.unsqueeze(-1) + feats0 * (1 - pitchff.unsqueeze(-1))
                     feats = feats.to(feats0.dtype)
             else:
                 pitch, pitchf = None, None

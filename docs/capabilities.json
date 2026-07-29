@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "updated": "2026-07-27",
+  "statuses": {
+    "production": "Implemented, deployment-qualified, and supported as a normal workflow.",
+    "beta": "Implemented end to end, but still requires production qualification evidence.",
+    "partial": "Useful implementation exists, but the stated workflow is not complete.",
+    "unavailable": "Not present in the production engine registry or product workflow."
+  },
+  "capabilities": [
+    {
+      "id": "speaker_diarization",
+      "label": "Speaker diarization",
+      "status": "production",
+      "registry_task": "diarization",
+      "summary": "Local and optional hosted diarization with revisioned speaker segments.",
+      "evidence": [
+        "backend/src/studio/jobs/handlers/diarize.py",
+        "backend/src/studio/api/routes/segments.py"
+      ]
+    },
+    {
+      "id": "diarized_transcript_export",
+      "label": "Diarized transcript export",
+      "status": "production",
+      "registry_task": "asr",
+      "summary": "JSON, CSV, TXT, SRT, WebVTT, and speaker-package RTTM exports.",
+      "evidence": [
+        "backend/src/studio/api/routes/segments.py",
+        "backend/src/studio/jobs/handlers/export.py"
+      ]
+    },
+    {
+      "id": "speaker_audio_export",
+      "label": "Speaker audio export",
+      "status": "production",
+      "summary": "Concatenated per-speaker WAV packages with structured segment evidence.",
+      "evidence": [
+        "backend/src/studio/jobs/handlers/export.py"
+      ]
+    },
+    {
+      "id": "native_rvc",
+      "label": "Native RVC training and conversion",
+      "status": "beta",
+      "registry_task": "vc",
+      "summary": "Import, training, portable checksum-verified model export, indexing, batch conversion, SOLA streaming, blind quality evaluation, WER, and speaker-similarity evidence are implemented; representative release qualification remains in progress.",
+      "evidence": [
+        "backend/src/studio/services/rvc.py",
+        "backend/src/studio/services/rvc_models.py",
+        "backend/src/studio/rvc_native/runtime.py",
+        "backend/src/studio/realtime.py",
+        "backend/src/studio/services/voice_model_evaluations.py",
+        "docs/RVC_MODEL_EXPORT.md",
+        "docs/RVC_QUALIFICATION.md",
+        "docs/evidence/rvc-guanguanV1-2026-07-27.json"
+      ]
+    },
+    {
+      "id": "realtime_voice_conversion",
+      "label": "Realtime voice conversion",
+      "status": "beta",
+      "registry_task": "vc",
+      "summary": "Browser microphone audio can be converted through a ready RVC profile and returned over WebSocket; one GPU session is admitted per worker and additional sessions queue.",
+      "evidence": [
+        "backend/src/studio/realtime.py",
+        "frontend/src/pages/RealtimePage.tsx",
+        "docs/evidence/rvc-stream-guanguanV1-2026-07-27.json"
+      ]
+    },
+    {
+      "id": "realtime_voice_conversation",
+      "label": "Realtime voice conversation",
+      "status": "unavailable",
+      "summary": "Streaming ASR, turn management, dialogue generation, barge-in, and response speech are not implemented as one session workflow.",
+      "evidence": [
+        "docs/CAPABILITY_STATUS.md"
+      ]
+    },
+    {
+      "id": "photo_face_detection",
+      "label": "Photo face detection",
+      "status": "partial",
+      "registry_task": "detection",
+      "summary": "An active checksum-pinned MIT YuNet and Apache-2.0 SFace provider is locally routable; target-corpus accuracy evaluation remains. InsightFace is retained as an optional research adapter.",
+      "evidence": [
+        "backend/src/studio/engines/face_opencv.py",
+        "backend/src/studio/engines/face_insight.py",
+        "backend/src/studio/jobs/handlers/photo.py"
+      ]
+    },
+    {
+      "id": "video_face_tracking",
+      "label": "Video face tracking",
+      "status": "partial",
+      "registry_task": "tracking",
+      "summary": "The active local YuNet/SFace tracker feeds anonymous sampled tracks into the interactive review lane and export tooling; IDF1 and target-corpus accuracy qualification remain incomplete.",
+      "evidence": [
+        "backend/src/studio/engines/face_insight.py",
+        "backend/src/studio/engines/face_opencv.py",
+        "backend/src/studio/jobs/handlers/video.py",
+        "frontend/src/editor/UnifiedReviewTimeline.tsx",
+        "docs/FACE_TRACK_QUALIFICATION.md",
+        "docs/evidence/opencv-face-track-smoke-2026-07-27.json",
+        "docs/evidence/insightface-track-smoke-2026-07-27.json"
+      ]
+    },
+    {
+      "id": "face_track_export",
+      "label": "Raw face-track export",
+      "status": "production",
+      "summary": "Portable JSON and CSV exports include bounded tracks, sampled regions, timing, confidence, identity, and provider evidence.",
+      "evidence": [
+        "backend/src/studio/api/routes/photos.py",
+        "backend/src/studio/services/face_track_export.py",
+        "backend/src/studio/services/face_track_qualification.py"
+      ]
+    },
+    {
+      "id": "face_replacement",
+      "label": "Face replacement",
+      "status": "unavailable",
+      "registry_task": "replacement",
+      "summary": "Request, provenance, and compositing orchestration exist, but no production replacement adapter is registered.",
+      "evidence": [
+        "backend/src/studio/api/routes/face_replacements.py",
+        "backend/src/studio/engines/registry.py"
+      ]
+    },
+    {
+      "id": "full_body_masks",
+      "label": "Full-body masks",
+      "status": "unavailable",
+      "registry_task": "person_segmentation",
+      "summary": "Person segmentation, matting, temporal body masks, and mask export are not implemented.",
+      "evidence": [
+        "backend/src/studio/engines/base.py",
+        "docs/FULL_BODY_MASKS.md"
+      ]
+    }
+  ]
+}

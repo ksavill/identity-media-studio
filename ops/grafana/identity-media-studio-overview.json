@@ -1,0 +1,353 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Oldest queued job",
+      "targets": [
+        {
+          "expr": "studio_job_oldest_seconds{state=\"queued\"}",
+          "legendFormat": "seconds"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Oldest running heartbeat",
+      "targets": [
+        {
+          "expr": "studio_job_oldest_seconds{state=\"running_heartbeat\"}",
+          "legendFormat": "seconds"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Job failure ratio (1h)",
+      "targets": [
+        {
+          "expr": "studio_job_failure_ratio",
+          "legendFormat": "ratio"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Throughput per minute (1h)",
+      "targets": [
+        {
+          "expr": "studio_job_throughput_per_minute",
+          "legendFormat": "jobs/min"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs by lane and status",
+      "targets": [
+        {
+          "expr": "studio_jobs",
+          "legendFormat": "{{lane}} / {{status}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue latency by lane",
+      "targets": [
+        {
+          "expr": "studio_job_queue_latency_seconds",
+          "legendFormat": "{{lane}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "API request rate",
+      "targets": [
+        {
+          "expr": "rate(studio_api_requests_total[5m])",
+          "legendFormat": "{{method}} / {{status_class}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Event-loop lag and DB pool",
+      "targets": [
+        {
+          "expr": "studio_event_loop_lag_seconds",
+          "legendFormat": "event-loop lag"
+        },
+        {
+          "expr": "studio_db_pool_connections",
+          "legendFormat": "DB {{state}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Storage composition",
+      "targets": [
+        {
+          "expr": "studio_storage_bytes{category=~\"referenced|source|derivative|orphan_estimate\"}",
+          "legendFormat": "{{category}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Storage growth",
+      "targets": [
+        {
+          "expr": "studio_storage_growth_bytes",
+          "legendFormat": "{{window}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Successful backup age",
+      "targets": [
+        {
+          "expr": "studio_backup_last_success_age_seconds",
+          "legendFormat": "seconds"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 30
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Estimated orphan objects",
+      "targets": [
+        {
+          "expr": "studio_storage_objects{category=\"orphan_estimate\"}",
+          "legendFormat": "objects"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 30
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Missing or corrupt assets",
+      "targets": [
+        {
+          "expr": "sum(studio_storage_integrity_assets{status=~\"missing|corrupt\"})",
+          "legendFormat": "assets"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 30
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Active operational alerts",
+      "targets": [
+        {
+          "expr": "sum(studio_active_alerts)",
+          "legendFormat": "alerts"
+        }
+      ],
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 30
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Engine capability availability",
+      "targets": [
+        {
+          "expr": "studio_engine_capability_available",
+          "legendFormat": "{{task}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 36
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Policy failures and alert classes",
+      "targets": [
+        {
+          "expr": "studio_policy_failures_last_24h",
+          "legendFormat": "policy failures"
+        },
+        {
+          "expr": "studio_active_alerts",
+          "legendFormat": "{{severity}} / {{code}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 36
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Database dead-tuple pressure",
+      "targets": [
+        {
+          "expr": "topk(10, studio_db_table_dead_tuple_ratio)",
+          "legendFormat": "{{table}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 44
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Top query fingerprint execution rate",
+      "targets": [
+        {
+          "expr": "topk(10, rate(studio_db_query_exec_seconds_total[5m]))",
+          "legendFormat": "{{query_id}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 44
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Database monitoring issues",
+      "targets": [
+        {
+          "expr": "studio_db_monitoring_issues",
+          "legendFormat": "{{severity}} / {{code}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 52
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Invalid indexes",
+      "targets": [
+        {
+          "expr": "studio_db_index_valid == 0",
+          "legendFormat": "{{table}} / {{index}}"
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 52
+      }
+    }
+  ],
+  "schemaVersion": 41,
+  "tags": [
+    "identity-media-studio",
+    "operations"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Identity Media Studio - Operations",
+  "uid": "identity-media-studio-ops",
+  "version": 3
+}

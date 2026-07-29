@@ -17,7 +17,7 @@ from studio.db.models import Job, JobStatus
 from studio.engines.registry import EngineRegistry
 from studio.jobs import queue
 from studio.jobs.retryability import retry_availability
-from studio.storage import LocalStorage
+from studio.storage import Storage
 
 router = APIRouter(tags=["jobs"], dependencies=[Depends(require_user)])
 
@@ -25,11 +25,20 @@ router = APIRouter(tags=["jobs"], dependencies=[Depends(require_user)])
 async def _job_out(
     job: Job,
     session: AsyncSession,
-    storage: LocalStorage,
+    storage: Storage,
     registry: EngineRegistry,
     settings: Settings,
 ) -> schemas.JobOut:
-    availability = await retry_availability(job, session, storage, registry, settings)
+    # Job summaries are polled by every browser. Keep these checks to metadata and
+    # object existence; the retry mutation performs full content verification.
+    availability = await retry_availability(
+        job,
+        session,
+        storage,
+        registry,
+        settings,
+        verify_content=False,
+    )
     return schemas.JobOut.model_validate(job).model_copy(
         update={
             "can_retry": availability.can_retry,
@@ -45,7 +54,7 @@ async def list_jobs(
     include_resolved: bool = False,
     limit: int = 100,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     registry: EngineRegistry = Depends(get_registry),
     settings: Settings = Depends(get_app_settings),
 ):
@@ -68,7 +77,7 @@ async def list_jobs(
 async def get_job(
     job_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     registry: EngineRegistry = Depends(get_registry),
     settings: Settings = Depends(get_app_settings),
 ):
@@ -82,7 +91,7 @@ async def get_job(
 async def cancel_job(
     job_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     registry: EngineRegistry = Depends(get_registry),
     settings: Settings = Depends(get_app_settings),
 ):
@@ -96,7 +105,7 @@ async def cancel_job(
 async def retry_job(
     job_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     registry: EngineRegistry = Depends(get_registry),
     settings: Settings = Depends(get_app_settings),
 ):
@@ -119,7 +128,7 @@ async def retry_job(
 async def dismiss_job(
     job_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     registry: EngineRegistry = Depends(get_registry),
     settings: Settings = Depends(get_app_settings),
 ):

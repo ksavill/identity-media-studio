@@ -45,7 +45,9 @@ async def set_default_engine(
     except KeyError:
         raise HTTPException(404, f"unknown engine {body.engine_id!r}") from None
     if engine.task != task:
-        raise HTTPException(400, f"{body.engine_id} is a {engine.task.value} engine, not {task.value}")
+        raise HTTPException(
+            400, f"{body.engine_id} is a {engine.task.value} engine, not {task.value}"
+        )
     await settings_svc.set_setting(session, f"engine_default.{task.value}", body.engine_id)
     await session.commit()
     return await engines_overview(session, registry, settings)

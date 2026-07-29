@@ -35,12 +35,21 @@ const JOB_LABELS: Record<string, string> = {
   separate: 'Separate audio',
   diarize: 'Diarize speakers',
   transcribe: 'Transcribe audio',
+  restore_audio: 'Restore audio',
+  normalize_audio: 'Normalize loudness',
+  analyze_audio_events: 'Detect audio events',
+  analyze_transcript_safety: 'Screen transcript safety',
+  redact_transcript: 'Redact transcript',
+  translate_transcript: 'Translate transcript',
   diarize_transcribe: 'Diarize and transcribe',
   match_speakers: 'Match speakers',
   export_speakers: 'Export speaker audio',
   replace_voice: 'Replace voice',
   train_voice: 'Train voice',
+  analyze_voice_training_data: 'Score voice training data',
+  build_voice_reference: 'Build curated voice reference',
   voice_lab: 'Voice Lab render',
+  dub_media: 'Multilingual dubbing',
 }
 
 function jobLabel(type: string): string {
@@ -180,7 +189,7 @@ function JobDetails({
   )
 }
 
-export function JobsBar({ events, connected }: { events: StudioEvent[]; connected: boolean }) {
+export function JobsBar({ connected }: { events: StudioEvent[]; connected: boolean }) {
   const [open, setOpen] = useState(false)
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
@@ -267,6 +276,12 @@ export function JobsBar({ events, connected }: { events: StudioEvent[]; connecte
       setOpen(true)
     }
   }
+
+  // Hide the bar entirely when there is nothing to show. Hooks above stay
+  // mounted so polling continues and the bar reappears as soon as a job
+  // exists. ?jobs=failed keeps the bar (expanded) even with zero jobs.
+  const hasAnyJobs = recentJobs.length > 0 || jobs.length > 0
+  if (!hasAnyJobs && filter !== 'failed' && !open) return null
 
   return (
     <div className="shrink-0 border-t border-edge bg-panel">
@@ -371,7 +386,6 @@ export function JobsBar({ events, connected }: { events: StudioEvent[]; connecte
                       <tr key={j.id} className="hover:bg-panel2/60">
                         <td className="td">
                           <div className="font-medium text-zinc-300">{jobLabel(j.type)}</div>
-                          <div className="mono">{shortId(j.id)} · {j.type} · lane {j.lane}</div>
                         </td>
                         <td className="td"><StatusChip status={j.status} title={j.error ?? undefined} /></td>
                         <td className="td">
@@ -429,27 +443,6 @@ export function JobsBar({ events, connected }: { events: StudioEvent[]; connecte
               {cancel.isError ? <div className="p-3"><ErrorNote error={cancel.error} /></div> : null}
             </div>
           </div>
-
-          <aside className="hidden w-80 shrink-0 flex-col border-l border-edge md:flex">
-            <div className="border-b border-edge px-3 py-1.5 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
-              Event feed
-            </div>
-            <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] leading-5 text-zinc-500">
-              {events.length === 0 ? (
-                <div className="text-zinc-700">Waiting for events…</div>
-              ) : (
-                events.map((e, i) => (
-                  <div key={`${e.receivedAt}-${i}`} className="truncate">
-                    <span className="text-zinc-700">{new Date(e.receivedAt).toLocaleTimeString(undefined, { hour12: false })}</span>{' '}
-                    <span className="text-violet-300">{e.kind}</span>
-                    {e.status ? <span> {e.status}</span> : null}
-                    {typeof e.progress === 'number' ? <span className="text-zinc-600"> {Math.round(e.progress * 100)}%</span> : null}
-                    {e.message ? <span className="text-zinc-400"> — {e.message}</span> : null}
-                  </div>
-                ))
-              )}
-            </div>
-          </aside>
         </div>
       ) : null}
 

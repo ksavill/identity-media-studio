@@ -9,7 +9,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { API_BASE, api } from '../lib/api'
 import type {
   AssetOut,
-  ConsentType,
   GlobalSpeakerAppearance,
   GlobalSpeakerOut,
   JobOut,
@@ -83,7 +82,12 @@ export function SpeakersPage() {
     <div>
       <PageHeader
         title="Speaker registry"
-        sub="Every identity across the workspace: evidence, appearances, duplicates and voice profiles in one place."
+        sub={
+          <>
+            People heard in your audio — name them, merge duplicates, and create reusable voices. For faces and
+            cross-media person records, see the <Link className="text-violet-300 hover:underline" to="/identities">Identity registry</Link>.
+          </>
+        }
       />
       {(speakers.data ?? []).length === 0 ? (
         <RegistryEmptyState />
@@ -486,7 +490,7 @@ function SpeakerDetail({
       <ConfirmDialog
         open={!!mergeCandidate}
         title="Merge duplicate speakers?"
-        description={mergeCandidate ? <><span className="font-medium text-zinc-300">{mergeCandidate.name}</span> will be absorbed into <span className="font-medium text-zinc-300">{speaker.name}</span>. All linked files and embeddings will be reassigned. This cannot be undone.</> : undefined}
+        description={mergeCandidate ? <><span className="font-medium text-zinc-300">{mergeCandidate.name}</span> will be merged into <span className="font-medium text-zinc-300">{speaker.name}</span> and retired — all of its files and voice evidence move to <span className="font-medium text-zinc-300">{speaker.name}</span>. This cannot be undone.</> : undefined}
         confirmLabel="Merge speakers"
         tone="danger"
         busy={merge.isPending}
@@ -523,7 +527,6 @@ function VoiceCard({
   showPromote: boolean
   setShowPromote(v: boolean): void
 }) {
-  const qc = useQueryClient()
   const profile = speaker.voice_profiles[0] ?? null
 
   const renders = useQuery({
@@ -531,15 +534,14 @@ function VoiceCard({
     queryFn: () => api.get<RenderWithContextOut[]>(`/voice-profiles/${profile!.id}/renders`),
     enabled: !!profile,
   })
-
-  const train = useMutation({
-    mutationFn: () => api.post<JobOut>(`/voice-profiles/${profile!.id}/train`, { params: {} }),
-    onSuccess: () => {
-      showToast('info', `RVC training queued for ${profile?.name} (~30–60 min)`)
-      void qc.invalidateQueries({ queryKey: ['jobs'] })
-      void qc.invalidateQueries({ queryKey: ['global-speakers'] })
-    },
+  // The brief on the speaker omits identity_id — resolve it from the profile list.
+  const profiles = useQuery({
+    queryKey: ['voice-profiles'],
+    queryFn: () => api.get<VoiceProfileOut[]>('/voice-profiles'),
+    staleTime: 60_000,
+    enabled: !!profile,
   })
+  const identityId = profiles.data?.find((p) => p.id === profile?.id)?.identity_id ?? null
 
   return (
     <div className="rounded-md border border-edge bg-panel p-4">
@@ -548,6 +550,14 @@ function VoiceCard({
         <>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-medium text-zinc-200">{profile.name}</span>
+            {identityId ? (
+              <Link
+                to={`/identities?identity=${identityId}`}
+                className="text-xs text-violet-300 hover:underline"
+              >
+                person record →
+              </Link>
+            ) : null}
             <StatusChip status={profile.status} />
             {['rvc-native', 'rvc-applio'].includes(profile.engine_id ?? '') ? (
               <span className="rounded-sm border border-violet-400/30 bg-violet-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 uppercase">
@@ -560,14 +570,13 @@ function VoiceCard({
             )}
             <span className="ml-auto flex gap-1.5">
               {!['rvc-native', 'rvc-applio'].includes(profile.engine_id ?? '') && profile.status === 'ready' ? (
-                <button
+                <Link
+                  to={`/voices?curate=${profile.id}`}
                   className="btn text-xs"
-                  disabled={train.isPending}
-                  title="Train a quality RVC model from this speaker's curated audio (GPU job)"
-                  onClick={() => train.mutate()}
+                  title="Score and curate the exact evidence before training"
                 >
-                  {train.isPending ? 'Queuing…' : 'Train RVC model'}
-                </button>
+                  Curate + train
+                </Link>
               ) : null}
               {['rvc-native', 'rvc-applio'].includes(profile.engine_id ?? '') && profile.status === 'ready' ? (
                 <Link to={`/voice-lab?profile=${profile.id}`} className="btn text-xs">
@@ -579,7 +588,6 @@ function VoiceCard({
               </Link>
             </span>
           </div>
-          {train.isError ? <div className="mt-2"><ErrorNote error={train.error} /></div> : null}
           {(renders.data ?? []).length > 0 ? (
             <div className="mt-3 border-t border-edge/60 pt-2">
               <div className="mb-1 text-[11px] text-zinc-500">Renders using this voice</div>
@@ -603,8 +611,8 @@ function VoiceCard({
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-xs text-zinc-500">
-            No voice profile yet. Enrollment turns this speaker's best segments into a reusable,
-            consent-gated voice.
+            No voice profile yet. Enrollment turns this speaker's best segments into a
+            reusable voice.
           </p>
           <button className="btn btn-accent ml-auto" onClick={() => setShowPromote(!showPromote)}>
             Promote to voice profile
@@ -623,10 +631,7 @@ function VoiceCard({
 function PromoteForm({ speaker, onDone }: { speaker: GlobalSpeakerOut; onDone(): void }) {
   const qc = useQueryClient()
   const [name, setName] = useState(`${speaker.name} voice`)
-  const [consentType, setConsentType] = useState<ConsentType>('written_consent')
-  const [reference, setReference] = useState('')
-  const [attestedBy, setAttestedBy] = useState('')
-  const [trainRvc, setTrainRvc] = useState(false)
+  const [reviewFirst, setReviewFirst] = useState(false)
 
   const promote = useMutation({
     mutationFn: async () => {
@@ -634,23 +639,19 @@ function PromoteForm({ speaker, onDone }: { speaker: GlobalSpeakerOut; onDone():
         global_speaker_id: speaker.id,
         name,
         description: `Enrolled from global speaker "${speaker.name}"`,
-        consent: { type: consentType, reference, attested_by: attestedBy },
       })
-      if (trainRvc) {
-        await api.post(`/voice-profiles/${profile.id}/train`, {
-          global_speaker_id: speaker.id,
-          params: {},
-        })
-      }
+      // Default is fully automatic: scoring chains into GPU training on the
+      // recommended clips. "Review first" holds training for manual curation.
+      await api.post(`/voice-profiles/${profile.id}/training-data/scan`, { then_train: !reviewFirst })
       return profile
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['voice-profiles'] })
       qc.invalidateQueries({ queryKey: ['global-speakers'] })
       qc.invalidateQueries({ queryKey: ['jobs'] })
-      showToast('ok', trainRvc
-        ? 'Voice profile created — RVC training queued (~30–60 min)'
-        : 'Voice profile created')
+      showToast('ok', reviewFirst
+        ? 'Voice created — review its clips in the Voice library, then queue training'
+        : 'Voice queued — scoring clips, then training. Watch the jobs bar.')
       onDone()
     },
   })
@@ -659,57 +660,31 @@ function PromoteForm({ speaker, onDone }: { speaker: GlobalSpeakerOut; onDone():
     <div className="rounded-md border border-violet-400/30 bg-violet-400/5 p-4">
       <div className="mb-1 text-sm font-semibold text-zinc-200">Promote to voice profile</div>
       <p className="mb-3 text-xs text-zinc-500">
-        The speaker's best segments become the enrollment reference. A consent record is
-        required — profiles without one cannot render.
+        The speaker's best segments become the enrollment reference.
       </p>
       <div className="flex flex-wrap items-end gap-2 text-sm">
         <label className="block">
           <span className="text-xs text-zinc-500">Profile name</span>
           <input className="input mt-0.5 w-52" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
-        <label className="block">
-          <span className="text-xs text-zinc-500">Consent type</span>
-          <select
-            className="input mt-0.5 w-44"
-            value={consentType}
-            onChange={(e) => setConsentType(e.target.value as ConsentType)}
-          >
-            <option value="self">self (my own voice)</option>
-            <option value="written_consent">written consent</option>
-            <option value="owned_content">owned content</option>
-          </select>
-        </label>
-        <label className="block flex-1">
-          <span className="text-xs text-zinc-500">Consent reference (doc / agreement)</span>
-          <input
-            className="input mt-0.5 w-full"
-            placeholder="e.g. release form 2026-07-14"
-            value={reference}
-            onChange={(e) => setReference(e.target.value)}
-          />
-        </label>
-        <label className="block">
-          <span className="text-xs text-zinc-500">Attested by</span>
-          <input className="input mt-0.5 w-36" value={attestedBy} onChange={(e) => setAttestedBy(e.target.value)} />
-        </label>
       </div>
       <label className="mt-3 flex items-start gap-2 rounded-md border border-edge bg-ink/40 px-3 py-2.5 text-xs text-zinc-400">
-        <input type="checkbox" className="mt-0.5" checked={trainRvc} onChange={(e) => setTrainRvc(e.target.checked)} />
+        <input type="checkbox" className="mt-0.5" checked={reviewFirst} onChange={(e) => setReviewFirst(e.target.checked)} />
         <span>
-          <span className="block text-zinc-300">Also train an RVC quality model</span>
+          <span className="block text-zinc-300">Review clips before training</span>
           <span className="block text-[11px] text-zinc-600">
-            GPU job, ~30–60 min at default epochs; renders, Voice Lab and Realtime for this profile
-            then use RVC automatically. You can also train later from the Voice library.
+            Otherwise Studio trains automatically on its recommended clips — you can still refine
+            and retrain later from the Voice library.
           </span>
         </span>
       </label>
       <div className="mt-3 flex gap-2">
         <button
           className="btn btn-accent"
-          disabled={!name.trim() || !reference.trim() || !attestedBy.trim() || promote.isPending}
+          disabled={!name.trim() || promote.isPending}
           onClick={() => promote.mutate()}
         >
-          {promote.isPending ? 'Enrolling…' : trainRvc ? 'Create profile + train RVC' : 'Create profile'}
+          {promote.isPending ? 'Queuing…' : reviewFirst ? 'Create voice' : 'Create & train voice'}
         </button>
         <button className="btn" onClick={onDone}>
           Cancel

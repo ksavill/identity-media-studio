@@ -20,9 +20,7 @@ def replace_keys_in_dict(d, old_key_part, new_key_part):
     """
     updated_dict = OrderedDict() if isinstance(d, OrderedDict) else {}
     for key, value in d.items():
-        new_key = (
-            key.replace(old_key_part, new_key_part) if isinstance(key, str) else key
-        )
+        new_key = key.replace(old_key_part, new_key_part) if isinstance(key, str) else key
         updated_dict[new_key] = (
             replace_keys_in_dict(value, old_key_part, new_key_part)
             if isinstance(value, dict)
@@ -41,26 +39,18 @@ def load_checkpoint(checkpoint_path, model, optimizer=None, load_opt=1):
         optimizer (torch.optim.Optimizer, optional): The optimizer to load the state from. Defaults to None.
         load_opt (int, optional): Whether to load the optimizer state. Defaults to 1.
     """
-    assert os.path.isfile(
-        checkpoint_path
-    ), f"Checkpoint file not found: {checkpoint_path}"
+    assert os.path.isfile(checkpoint_path), f"Checkpoint file not found: {checkpoint_path}"
 
     checkpoint_dict = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     checkpoint_dict = replace_keys_in_dict(
-        replace_keys_in_dict(
-            checkpoint_dict, ".weight_v", ".parametrizations.weight.original1"
-        ),
+        replace_keys_in_dict(checkpoint_dict, ".weight_v", ".parametrizations.weight.original1"),
         ".weight_g",
         ".parametrizations.weight.original0",
     )
 
     # Update model state_dict
-    model_state_dict = (
-        model.module.state_dict() if hasattr(model, "module") else model.state_dict()
-    )
-    new_state_dict = {
-        k: checkpoint_dict["model"].get(k, v) for k, v in model_state_dict.items()
-    }
+    model_state_dict = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
+    new_state_dict = {k: checkpoint_dict["model"].get(k, v) for k, v in model_state_dict.items()}
 
     # Load state_dict into model
     if hasattr(model, "module"):
@@ -71,9 +61,7 @@ def load_checkpoint(checkpoint_path, model, optimizer=None, load_opt=1):
     if optimizer and load_opt == 1:
         optimizer.load_state_dict(checkpoint_dict.get("optimizer", {}))
 
-    print(
-        f"Loaded checkpoint '{checkpoint_path}' (epoch {checkpoint_dict['iteration']})"
-    )
+    print(f"Loaded checkpoint '{checkpoint_path}' (epoch {checkpoint_dict['iteration']})")
     return (
         model,
         optimizer,
@@ -83,9 +71,7 @@ def load_checkpoint(checkpoint_path, model, optimizer=None, load_opt=1):
     )
 
 
-def save_checkpoint(
-    model, optimizer, learning_rate, iteration, checkpoint_path, scaler
-):
+def save_checkpoint(model, optimizer, learning_rate, iteration, checkpoint_path, scaler):
     """
     Save the model and optimizer state to a checkpoint file.
 
@@ -96,9 +82,7 @@ def save_checkpoint(
         iteration (int): The current iteration.
         checkpoint_path (str): The path to save the checkpoint to.
     """
-    state_dict = (
-        model.module.state_dict() if hasattr(model, "module") else model.state_dict()
-    )
+    state_dict = model.module.state_dict() if hasattr(model, "module") else model.state_dict()
     checkpoint_data = {
         "model": state_dict,
         "iteration": iteration,

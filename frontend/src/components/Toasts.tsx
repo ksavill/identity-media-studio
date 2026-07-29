@@ -36,6 +36,14 @@ function toastFromEvent(event: StudioEvent): ToastInput | null {
       persistent: false,
     }
   }
+  if (event.kind === 'review') {
+    const action = String(event.action ?? 'updated').replaceAll('_', ' ')
+    return {
+      tone: 'info',
+      text: `Production review ${action}`,
+      persistent: false,
+    }
+  }
   return null
 }
 

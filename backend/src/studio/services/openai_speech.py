@@ -64,12 +64,13 @@ async def generate_speech(
     text: str,
     voice: str,
     instructions: str,
+    speed: float | None = None,
     out_path: Path,
     model: str = DEFAULT_MODEL,
 ) -> None:
     if voice not in VOICES:
         raise OpenAiSpeechError(f"unsupported OpenAI voice {voice!r}")
-    payload: dict[str, str] = {
+    payload: dict[str, str | float] = {
         "model": model,
         "voice": voice,
         "input": text,
@@ -77,6 +78,10 @@ async def generate_speech(
     }
     if instructions.strip():
         payload["instructions"] = instructions.strip()
+    if speed is not None:
+        if isinstance(speed, bool) or not 0.25 <= float(speed) <= 4.0:
+            raise OpenAiSpeechError("OpenAI speech speed must be from 0.25 to 4.0")
+        payload["speed"] = float(speed)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:
             response = await client.post(
@@ -144,9 +149,7 @@ def _preview_is_ready(path: Path) -> bool:
     return True
 
 
-async def ensure_voice_preview(
-    *, api_key: str, voice: str, cache_root: Path
-) -> tuple[Path, bool]:
+async def ensure_voice_preview(*, api_key: str, voice: str, cache_root: Path) -> tuple[Path, bool]:
     """Generate one standardized preview per model/voice/prompt revision, then reuse it."""
     destination = voice_preview_path(cache_root, voice)
     if await asyncio.to_thread(_preview_is_ready, destination):

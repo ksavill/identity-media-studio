@@ -71,21 +71,68 @@ export function TranscriptView({
             <div className="mt-0.5 font-mono text-[10px] text-zinc-600">
               {msToClock(p.segments[0].start_ms)}
             </div>
+            {p.segments[0].channel_index != null ? (
+              <div
+                className="mt-0.5 truncate text-[10px] text-sky-400/80"
+                title={`Source audio channel ${p.segments[0].channel_index + 1}`}
+              >
+                {p.segments[0].channel_label ?? `Channel ${p.segments[0].channel_index + 1}`}
+              </div>
+            ) : null}
           </div>
           <p className="min-w-0 flex-1 text-sm leading-relaxed text-zinc-300">
             {p.segments.map((s) => {
               const active = nowMs >= s.start_ms && nowMs < s.end_ms
+              if (s.words.length) {
+                return (
+                  <span key={s.id}>
+                    {s.overlap_status !== 'none' ? (
+                      <span
+                        className="mr-1 rounded bg-amber-400/15 px-1 text-[10px] font-semibold text-amber-300"
+                        title={`Overlapping speech ${s.overlap_status}`}
+                      >
+                        ↔ <span className="sr-only">overlapping speech</span>
+                      </span>
+                    ) : null}
+                    {s.words.map((word, index) => {
+                      const wordActive = nowMs >= word.start_ms && nowMs < word.end_ms
+                      return (
+                        <span key={`${s.id}-${word.start_ms}-${index}`}>
+                          <button
+                            className={`rounded-sm px-0.5 transition-colors hover:bg-violet-400/15 focus-visible:outline-2 focus-visible:outline-violet-300 ${
+                              wordActive ? 'bg-violet-400/30 text-zinc-100' : ''
+                            }`}
+                            title={`${msToClock(word.start_ms, true)} · ${word.alignment.replaceAll('_', ' ')}${word.confidence == null ? '' : ` · ${Math.round(word.confidence * 100)}%`}`}
+                            type="button"
+                            onClick={() => seek(word.start_ms)}
+                          >
+                            {word.text}
+                          </button>{' '}
+                        </span>
+                      )
+                    })}
+                  </span>
+                )
+              }
               return (
-                <span
+                <button
                   key={s.id}
                   onClick={() => seek(s.start_ms)}
                   title={`${msToClock(s.start_ms, true)} — click to play`}
-                  className={`cursor-pointer rounded-sm px-0.5 transition-colors hover:bg-violet-400/15 ${
+                  className={`rounded-sm px-0.5 transition-colors hover:bg-violet-400/15 focus-visible:outline-2 focus-visible:outline-violet-300 ${
                     active ? 'bg-violet-400/25 text-zinc-100' : ''
                   }`}
                 >
+                  {s.overlap_status !== 'none' ? (
+                    <span
+                      className="mr-1 rounded bg-amber-400/15 px-1 text-[10px] font-semibold text-amber-300"
+                      title={`Overlapping speech ${s.overlap_status}`}
+                    >
+                      ↔ <span className="sr-only">overlapping speech</span>
+                    </span>
+                  ) : null}
                   {s.text}{' '}
-                </span>
+                </button>
               )
             })}
           </p>

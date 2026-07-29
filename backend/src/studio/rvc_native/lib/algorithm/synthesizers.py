@@ -183,9 +183,7 @@ class Synthesizer(torch.nn.Module):
             z_p = self.flow(z, y_mask, g=g)
             # regular old training method using random slices
             if self.randomized:
-                z_slice, ids_slice = rand_slice_segments(
-                    z, y_lengths, self.segment_size
-                )
+                z_slice, ids_slice = rand_slice_segments(z, y_lengths, self.segment_size)
                 if self.use_f0:
                     pitchf = slice_segments(pitchf, ids_slice, self.segment_size, 2)
                     o = self.dec(z_slice, pitchf, g=g)
@@ -234,10 +232,6 @@ class Synthesizer(torch.nn.Module):
                 nsff0 = nsff0[:, head:]
 
         z = self.flow(z_p, x_mask, g=g, reverse=True)
-        o = (
-            self.dec(z * x_mask, nsff0, g=g)
-            if self.use_f0
-            else self.dec(z * x_mask, g=g)
-        )
+        o = self.dec(z * x_mask, nsff0, g=g) if self.use_f0 else self.dec(z * x_mask, g=g)
 
         return o, x_mask, (z, z_p, m_p, logs_p)

@@ -43,10 +43,7 @@ class MultiPeriodDiscriminator(torch.nn.Module):
         self.discriminators = torch.nn.ModuleList(
             [DiscriminatorS(use_spectral_norm=use_spectral_norm)]
             + [DiscriminatorP(p, use_spectral_norm=use_spectral_norm) for p in periods]
-            + [
-                DiscriminatorR(r, use_spectral_norm=use_spectral_norm)
-                for r in resolutions
-            ]
+            + [DiscriminatorR(r, use_spectral_norm=use_spectral_norm) for r in resolutions]
         )
 
     def forward(self, y, y_hat):

@@ -46,9 +46,7 @@ class PreProcess:
             max_sil_kept=500,
         )
         self.sr = sr
-        self.b_high, self.a_high = signal.butter(
-            N=5, Wn=HIGH_PASS_CUTOFF, btype="high", fs=self.sr
-        )
+        self.b_high, self.a_high = signal.butter(N=5, Wn=HIGH_PASS_CUTOFF, btype="high", fs=self.sr)
         self.exp_dir = exp_dir
         self.device = "cpu"
         self.gt_wavs_dir = os.path.join(exp_dir, "sliced_audios")
@@ -155,9 +153,7 @@ class PreProcess:
             if normalization_mode == "pre":
                 audio = self._normalize_audio(audio)
             if noise_reduction:
-                audio = nr.reduce_noise(
-                    y=audio, sr=self.sr, prop_decrease=reduction_strength
-                )
+                audio = nr.reduce_noise(y=audio, sr=self.sr, prop_decrease=reduction_strength)
             if cut_preprocess == "Skip":
                 # no cutting
                 self.process_audio_segment(
@@ -185,13 +181,8 @@ class PreProcess:
                     while True:
                         start = int(self.sr * (PERCENTAGE - OVERLAP) * i)
                         i += 1
-                        if (
-                            len(audio_segment[start:])
-                            > (PERCENTAGE + OVERLAP) * self.sr
-                        ):
-                            tmp_audio = audio_segment[
-                                start : start + int(PERCENTAGE * self.sr)
-                            ]
+                        if len(audio_segment[start:]) > (PERCENTAGE + OVERLAP) * self.sr:
+                            tmp_audio = audio_segment[start : start + int(PERCENTAGE * self.sr)]
                             self.process_audio_segment(
                                 tmp_audio,
                                 sid,
@@ -316,9 +307,7 @@ def preprocess_training_set(
         sys.exit(1)
     audio_length = []
     with tqdm(total=len(files)) as pbar:
-        with concurrent.futures.ProcessPoolExecutor(
-            max_workers=num_processes
-        ) as executor:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=num_processes) as executor:
             futures = [
                 executor.submit(
                     process_audio_wrapper,
@@ -341,9 +330,7 @@ def preprocess_training_set(
                 pbar.update(1)
 
     audio_length = sum(audio_length)
-    save_dataset_duration(
-        os.path.join(exp_dir, "model_info.json"), dataset_duration=audio_length
-    )
+    save_dataset_duration(os.path.join(exp_dir, "model_info.json"), dataset_duration=audio_length)
     elapsed_time = time.time() - start_time
     print(
         f"Preprocess completed in {elapsed_time:.2f} seconds on {format_duration(audio_length)} seconds of audio."

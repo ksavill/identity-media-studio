@@ -5,6 +5,7 @@ import { api, ApiError, getSessionExpired, subscribeSessionState } from './api'
 import type { MediaOut, UploadSessionOut } from './api'
 import { bytesToMB } from './format'
 import { extractAudioFromVideo, loadExtractedAudio, removeExtractedAudio } from './clientAudio'
+import { clearCaptureChunks, loadCaptureBlob } from './captureStorage'
 
 type UploadStatus =
   | 'queued'
@@ -25,6 +26,7 @@ interface UploadTask {
   sourceType: string
   isVideo: boolean
   extractAudio: boolean
+  processAfterUpload: boolean
   extractedReady: boolean
   uploadName: string
   uploadSize: number
@@ -34,11 +36,18 @@ interface UploadTask {
   status: UploadStatus
   progress: number
   error: string | null
+  captureSessionId: string | null
 }
 
 interface UploadContextValue {
   tasks: UploadTask[]
-  enqueue(projectId: string, files: File[], extractVideoAudio: boolean): void
+  enqueue(
+    projectId: string,
+    files: File[],
+    extractVideoAudio: boolean,
+    processAfterUpload: boolean,
+  ): void
+  enqueueCapture(projectId: string, file: File, captureSessionId: string): void
   openManager(): void
   busyForProject(projectId: string): boolean
 }
@@ -90,7 +99,19 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         window.localStorage.removeItem(STORAGE_KEY)
       }
       const restored = await Promise.all(stored.map(async (task) => {
+        task.captureSessionId ??= null
+        task.processAfterUpload ??= false
         if (task.status === 'complete') return task
+        if (task.captureSessionId) {
+          const blob = await loadCaptureBlob(task.captureSessionId, task.uploadType)
+          if (blob) {
+            files.current.set(
+              task.id,
+              new File([blob], task.uploadName, { type: task.uploadType }),
+            )
+            return { ...task, status: 'queued' as const, error: null }
+          }
+        }
         if (task.extractAudio && task.extractedReady) {
           const file = await loadExtractedAudio(task.id)
           if (file) {
@@ -106,7 +127,6 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       }))
       if (!disposed) {
         setTasks(restored)
-        setOpen(restored.some((task) => task.status !== 'complete'))
         setHydrated(true)
       }
     }
@@ -184,6 +204,8 @@ export function UploadProvider({ children }: { children: ReactNode }) {
           source_size_bytes: task.sourceSize,
           keep_video: task.isVideo && !task.extractAudio,
           client_audio_extracted: task.isVideo && task.extractAudio,
+          process_after_upload: task.processAfterUpload,
+          capture_session_id: task.captureSessionId,
         })
         task = { ...task, sessionId: session.id, uploadSize: file.size }
         sessionIdForCleanup = session.id
@@ -219,6 +241,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       update(id, { status: 'complete', progress: 1, uploadedBytes: file.size, error: null })
       files.current.delete(id)
       await removeExtractedAudio(id)
+      if (task.captureSessionId) {
+        await clearCaptureChunks(task.captureSessionId).catch(() => undefined)
+      }
       void queryClient.invalidateQueries({ queryKey: ['project-media', task.projectId] })
       void queryClient.invalidateQueries({ queryKey: ['jobs'] })
     } catch (error) {
@@ -246,7 +271,12 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, tasks])
 
-  const enqueue = (projectId: string, selected: File[], extractVideoAudio: boolean) => {
+  const enqueue = (
+    projectId: string,
+    selected: File[],
+    extractVideoAudio: boolean,
+    processAfterUpload: boolean,
+  ) => {
     const additions = selected.map((file): UploadTask => {
       const id = crypto.randomUUID()
       const video = isVideo(file)
@@ -260,6 +290,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         sourceType: file.type,
         isVideo: video,
         extractAudio: video && extractVideoAudio,
+        processAfterUpload,
         extractedReady: false,
         uploadName: file.name,
         uploadSize: file.size,
@@ -269,10 +300,43 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         status: 'queued',
         progress: 0,
         error: null,
+        captureSessionId: null,
       }
     })
     setTasks((current) => [...current.filter((task) => task.status !== 'complete'), ...additions])
-    setOpen(true)
+  }
+
+  const enqueueCapture = (
+    projectId: string,
+    file: File,
+    captureSessionId: string,
+  ) => {
+    const id = crypto.randomUUID()
+    files.current.set(id, file)
+    setTasks((current) => [
+      ...current.filter((task) => task.status !== 'complete'),
+      {
+        id,
+        projectId,
+        originalName: file.name,
+        sourceSize: file.size,
+        sourceLastModified: file.lastModified,
+        sourceType: file.type,
+        isVideo: isVideo(file),
+        extractAudio: false,
+        processAfterUpload: false,
+        extractedReady: false,
+        uploadName: file.name,
+        uploadSize: file.size,
+        uploadType: file.type || 'application/octet-stream',
+        sessionId: null,
+        uploadedBytes: 0,
+        status: 'queued',
+        progress: 0,
+        error: null,
+        captureSessionId,
+      },
+    ])
   }
 
   const retry = (task: UploadTask) => {
@@ -327,6 +391,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const value = useMemo<UploadContextValue>(() => ({
     tasks,
     enqueue,
+    enqueueCapture,
     openManager: () => setOpen(true),
     busyForProject: (projectId) => tasks.some(
       (task) => task.projectId === projectId && !['complete', 'error', 'needs-file'].includes(task.status),
@@ -371,7 +436,9 @@ export function UploadProvider({ children }: { children: ReactNode }) {
                               : task.status === 'finalizing' ? 'Finalizing and queuing ingest'
                                 : task.status === 'paused-auth' ? 'Paused until you sign in again'
                                 : task.status === 'needs-file' ? 'Waiting for source file'
-                                  : task.status === 'complete' ? 'Upload complete — ingest queued'
+                                  : task.status === 'complete' ? task.processAfterUpload
+                                    ? 'Upload complete — pipeline will start after ingest'
+                                    : 'Upload complete — ingest queued'
                                     : task.status === 'error' ? 'Upload needs attention'
                                       : 'Queued'}
                           {task.isVideo && task.extractAudio ? ' · audio only' : ''}

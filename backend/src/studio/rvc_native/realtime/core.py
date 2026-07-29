@@ -176,19 +176,12 @@ class Realtime:
     ):
         # Calculate frame sizes based on DEVICE sample rate (f.e., 48000Hz) and convert to 16000Hz
         block_frame_16k = int(block_frame / AUDIO_SAMPLE_RATE * self.sample_rate)
-        crossfade_frame_16k = int(
-            crossfade_frame / AUDIO_SAMPLE_RATE * self.sample_rate
-        )
-        sola_search_frame_16k = int(
-            sola_search_frame / AUDIO_SAMPLE_RATE * self.sample_rate
-        )
+        crossfade_frame_16k = int(crossfade_frame / AUDIO_SAMPLE_RATE * self.sample_rate)
+        sola_search_frame_16k = int(sola_search_frame / AUDIO_SAMPLE_RATE * self.sample_rate)
         extra_frame_16k = int(extra_frame / AUDIO_SAMPLE_RATE * self.sample_rate)
 
         convert_size_16k = (
-            block_frame_16k
-            + sola_search_frame_16k
-            + extra_frame_16k
-            + crossfade_frame_16k
+            block_frame_16k + sola_search_frame_16k + extra_frame_16k + crossfade_frame_16k
         )
         if (
             modulo := convert_size_16k % self.window_size
@@ -199,20 +192,14 @@ class Realtime:
         self.block_frame_16k = block_frame_16k
         self.skip_head = extra_frame_16k // self.window_size
         self.return_length = self.convert_feature_size_16k - self.skip_head
-        self.silence_front = (
-            extra_frame_16k - (self.window_size * 5) if self.silence_front else 0
-        )
+        self.silence_front = extra_frame_16k - (self.window_size * 5) if self.silence_front else 0
         # Number of blocks to fill convert_buffer before enabling model output.
         self.warmup_blocks = int(np.ceil(convert_size_16k / block_frame_16k)) + 1
         # Audio buffer to measure volume between chunks
         audio_buffer_size = block_frame_16k + crossfade_frame_16k
-        self.audio_buffer = torch.zeros(
-            audio_buffer_size, dtype=self.dtype, device=self.device
-        )
+        self.audio_buffer = torch.zeros(audio_buffer_size, dtype=self.dtype, device=self.device)
         # Audio buffer for conversion without silence
-        self.convert_buffer = torch.zeros(
-            convert_size_16k, dtype=self.dtype, device=self.device
-        )
+        self.convert_buffer = torch.zeros(convert_size_16k, dtype=self.dtype, device=self.device)
         # Additional +1 is to compensate for pitch extraction algorithm
         # that can output additional feature.
         self.pitch_buffer = torch.zeros(
@@ -307,9 +294,7 @@ class Realtime:
                 )
 
                 return (
-                    torch.zeros(
-                        audio_model.shape, dtype=torch.float32, device=self.device
-                    ),
+                    torch.zeros(audio_model.shape, dtype=torch.float32, device=self.device),
                     vol,
                     True,
                 )
@@ -511,13 +496,9 @@ class VoiceChanger:
         # Detect silence-to-speech transition for onset-aware fade-in.
         is_onset = not self.sola_buffer.any()
 
-        conv_input = audio[
-            None, None, : self.crossfade_frame + self.sola_search_frame
-        ].float()
+        conv_input = audio[None, None, : self.crossfade_frame + self.sola_search_frame].float()
         cor_nom = F.conv1d(conv_input, self.sola_buffer[None, None, :])
-        cor_den = torch.sqrt(
-            F.conv1d(conv_input**2, self.sola_denominator_kernel) + 1e-8
-        )
+        cor_den = torch.sqrt(F.conv1d(conv_input**2, self.sola_denominator_kernel) + 1e-8)
         sola_offset = torch.argmax(cor_nom[0, 0] / cor_den[0, 0])
 
         audio = audio[sola_offset:]
@@ -527,9 +508,7 @@ class VoiceChanger:
             hop = 160  # ~3.3 ms at 48 kHz
             n_hops = block_size // hop
             if n_hops >= 1:
-                hop_energy = (
-                    audio[: n_hops * hop].reshape(n_hops, hop).abs().max(dim=1).values
-                )
+                hop_energy = audio[: n_hops * hop].reshape(n_hops, hop).abs().max(dim=1).values
                 peak = hop_energy.max().item()
                 onset_sample = 0
                 if peak > 1e-4:
@@ -542,9 +521,7 @@ class VoiceChanger:
             # Apply sin² fade-in over crossfade_frame duration from onset.
             fade_len = min(block_size - onset_sample, self.crossfade_frame)
             if fade_len > 0:
-                audio[onset_sample : onset_sample + fade_len] *= self.fade_in_window[
-                    :fade_len
-                ]
+                audio[onset_sample : onset_sample + fade_len] *= self.fade_in_window[:fade_len]
         else:
             audio[: self.crossfade_frame] *= self.fade_in_window
             audio[: self.crossfade_frame] += self.sola_buffer * self.fade_out_window
@@ -552,9 +529,7 @@ class VoiceChanger:
         # Pad if audio is shorter than block_size + crossfade_frame.
         _need = block_size + self.crossfade_frame
         if audio.shape[0] < _need:
-            pad = torch.zeros(
-                _need - audio.shape[0], device=audio.device, dtype=audio.dtype
-            )
+            pad = torch.zeros(_need - audio.shape[0], device=audio.device, dtype=audio.dtype)
             audio = torch.cat([audio, pad])
         self.sola_buffer[:] = audio[block_size : block_size + self.crossfade_frame]
         audio_output = audio[:block_size].detach().cpu().numpy()

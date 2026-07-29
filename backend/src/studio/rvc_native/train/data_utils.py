@@ -117,9 +117,7 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
         """
         audio, sample_rate = load_wav_to_torch(filename)
         if sample_rate != self.sample_rate:
-            raise ValueError(
-                f"{sample_rate} SR doesn't match target {self.sample_rate} SR"
-            )
+            raise ValueError(f"{sample_rate} SR doesn't match target {self.sample_rate} SR")
         audio_norm = audio
         audio_norm = audio_norm.unsqueeze(0)
         spec_filename = filename.replace(".wav", ".spec.pt")
@@ -198,9 +196,7 @@ class TextAudioCollateMultiNSFsid:
 
         max_phone_len = max([x[2].size(0) for x in batch])
         phone_lengths = torch.LongTensor(len(batch))
-        phone_padded = torch.FloatTensor(
-            len(batch), max_phone_len, batch[0][2].shape[1]
-        )
+        phone_padded = torch.FloatTensor(len(batch), max_phone_len, batch[0][2].shape[1])
         pitch_padded = torch.LongTensor(len(batch), max_phone_len)
         pitchf_padded = torch.FloatTensor(len(batch), max_phone_len)
         phone_padded.zero_()
@@ -294,9 +290,7 @@ class DistributedBucketSampler(torch.utils.data.distributed.DistributedSampler):
         for i in range(len(buckets)):
             len_bucket = len(buckets[i])
             total_batch_size = self.num_replicas * self.batch_size
-            rem = (
-                total_batch_size - (len_bucket % total_batch_size)
-            ) % total_batch_size
+            rem = (total_batch_size - (len_bucket % total_batch_size)) % total_batch_size
             num_samples_per_bucket.append(len_bucket + rem)
         return buckets, num_samples_per_bucket
 
@@ -324,9 +318,7 @@ class DistributedBucketSampler(torch.utils.data.distributed.DistributedSampler):
 
             rem = num_samples_bucket - len_bucket
             ids_bucket = (
-                ids_bucket
-                + ids_bucket * (rem // len_bucket)
-                + ids_bucket[: (rem % len_bucket)]
+                ids_bucket + ids_bucket * (rem // len_bucket) + ids_bucket[: (rem % len_bucket)]
             )
 
             ids_bucket = ids_bucket[self.rank :: self.num_replicas]
@@ -335,9 +327,7 @@ class DistributedBucketSampler(torch.utils.data.distributed.DistributedSampler):
             for j in range(len(ids_bucket) // self.batch_size):
                 batch = [
                     bucket[idx]
-                    for idx in ids_bucket[
-                        j * self.batch_size : (j + 1) * self.batch_size
-                    ]
+                    for idx in ids_bucket[j * self.batch_size : (j + 1) * self.batch_size]
                 ]
                 batches.append(batch)
 

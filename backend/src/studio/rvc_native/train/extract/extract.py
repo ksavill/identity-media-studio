@@ -63,9 +63,7 @@ class FeatureInput:
     def coarse_f0(self, f0):
         f0_mel = 1127.0 * np.log(1.0 + f0 / 700.0)
         f0_mel = np.clip(
-            (f0_mel - self.f0_mel_min)
-            * (self.f0_bin - 2)
-            / (self.f0_mel_max - self.f0_mel_min)
+            (f0_mel - self.f0_mel_min) * (self.f0_bin - 2) / (self.f0_mel_max - self.f0_mel_min)
             + 1,
             1,
             self.f0_bin - 1,
@@ -84,9 +82,7 @@ class FeatureInput:
             coarse_pit = self.coarse_f0(feature_pit)
             np.save(opt_path_coarse, coarse_pit, allow_pickle=False)
         except Exception as error:
-            print(
-                f"An error occurred extracting file {inp_path} on {self.device}: {error}"
-            )
+            print(f"An error occurred extracting file {inp_path} on {self.device}: {error}")
 
 
 def process_files(files, f0_method, device, threads):
@@ -146,13 +142,9 @@ def process_file_embedding(
                 pbar.update(1)
 
 
-def run_embedding_extraction(
-    files, devices, embedder_model, embedder_model_custom, threads
-):
+def run_embedding_extraction(files, devices, embedder_model, embedder_model_custom, threads):
     devices_str = ", ".join(devices)
-    print(
-        f"Starting embedding extraction with {num_processes} cores on {devices_str}..."
-    )
+    print(f"Starting embedding extraction with {num_processes} cores on {devices_str}...")
     start_time = time.time()
     with concurrent.futures.ProcessPoolExecutor(max_workers=len(devices)) as executor:
         tasks = [
@@ -194,9 +186,7 @@ if __name__ == "__main__":
     os.makedirs(os.path.join(exp_dir, "f0_voiced"), exist_ok=True)
     os.makedirs(os.path.join(exp_dir, "extracted"), exist_ok=True)
 
-    chosen_embedder_model = (
-        embedder_model_custom if embedder_model == "custom" else embedder_model
-    )
+    chosen_embedder_model = embedder_model_custom if embedder_model == "custom" else embedder_model
     file_path = os.path.join(exp_dir, "model_info.json")
     if os.path.exists(file_path):
         with open(file_path, "r", encoding="utf-8") as f:
@@ -219,18 +209,14 @@ if __name__ == "__main__":
         files.append(file_info)
 
     if not files:
-        print(
-            f"Sliced audios not found at {wav_path}. Did you run the preprocessing step?"
-        )
+        print(f"Sliced audios not found at {wav_path}. Did you run the preprocessing step?")
         sys.exit(1)
 
     devices = ["cpu"] if gpus == "-" else [f"cuda:{idx}" for idx in gpus.split("-")]
 
     run_pitch_extraction(files, devices, f0_method, num_processes)
 
-    run_embedding_extraction(
-        files, devices, embedder_model, embedder_model_custom, num_processes
-    )
+    run_embedding_extraction(files, devices, embedder_model, embedder_model_custom, num_processes)
 
     generate_config(sample_rate, exp_dir)
     generate_filelist(exp_dir, sample_rate, include_mutes)

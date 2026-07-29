@@ -15,6 +15,7 @@ import { audioUrl } from '../lib/api'
 import type { PeaksData } from '../lib/api'
 import { hexToRgba } from './core'
 import type { EdSeg } from './core'
+import { timelineWheelDelta } from './timelineViewport.mjs'
 
 type Region = ReturnType<InstanceType<typeof RegionsPlugin>['addRegion']>
 
@@ -137,7 +138,10 @@ export const Waveform = forwardRef<WaveformHandle, Props>(function Waveform(
       if (!wanted.has(id)) r.remove()
     }
     for (const s of segments) {
-      const color = hexToRgba(colorOf(s.label), s.eid === selected ? 0.45 : 0.2)
+      const color = hexToRgba(
+        colorOf(s.label),
+        s.eid === selected ? 0.45 : s.overlap_status === 'none' ? 0.2 : 0.34,
+      )
       const start = s.start_ms / 1000
       const end = s.end_ms / 1000
       const r = existing.get(s.eid)
@@ -210,13 +214,14 @@ export const Waveform = forwardRef<WaveformHandle, Props>(function Waveform(
   }
 
   const onWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    if (!event.ctrlKey) return
-    event.preventDefault()
     const rect = wrapperRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0) return
+    const delta = timelineWheelDelta(event)
+    if (!delta) return
+    event.preventDefault()
     const { total } = viewRef.current
     const centerMs = ((event.clientX - rect.left) / rect.width) * total
-    const factor = event.deltaY > 0 ? 1.3 : 1 / 1.3
+    const factor = delta > 0 ? 1.3 : 1 / 1.3
     const span = (viewRef.current.end - viewRef.current.start) * factor
     const ratio = (centerMs - viewRef.current.start) / (viewRef.current.end - viewRef.current.start)
     cbs.current.onViewportChange(...clampViewport(centerMs - span * ratio, centerMs - span * ratio + span))
@@ -242,7 +247,7 @@ export const Waveform = forwardRef<WaveformHandle, Props>(function Waveform(
           <div
             className="absolute inset-y-0 z-10 cursor-grab rounded-sm border-2 border-violet-300/80 active:cursor-grabbing"
             style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-            title="Drag to pan the rails · drag an edge to zoom · Ctrl+scroll to zoom"
+            title="Drag to pan the rails · drag an edge to zoom · scroll to zoom"
             onPointerDown={beginDrag('move')}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}

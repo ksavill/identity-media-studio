@@ -3,7 +3,6 @@ promote-to-voice-profile — the V2 manage_embeddings workflows, DB-backed."""
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +13,8 @@ from studio.db.models import (
     Asset,
     AssetKind,
     AuditEvent,
-    ConsentType,
     GlobalSpeaker,
+    MatchSource,
     MediaFile,
     Project,
     Segment,
@@ -26,6 +25,8 @@ from studio.db.models import (
 )
 from studio.media import dsp, ffmpeg
 from studio.services import assets as assets_svc
+from studio.services import identities as identities_svc
+from studio.services import overlap_diarization
 from studio.storage import Storage
 
 REFERENCE_TARGET_SECONDS = 30.0
@@ -59,7 +60,12 @@ async def appearances(session: AsyncSession, global_id: uuid.UUID) -> list[dict]
         )
         .where(Speaker.global_speaker_id == global_id)
         .group_by(
-            MediaFile.id, MediaFile.display_name, Project.id, Project.name, Speaker.id, Speaker.label
+            MediaFile.id,
+            MediaFile.display_name,
+            Project.id,
+            Project.name,
+            Speaker.id,
+            Speaker.label,
         )
         .order_by(sa.desc("speech_ms"))
     )
@@ -177,7 +183,11 @@ async def best_sample_for_global(session: AsyncSession, global_id: uuid.UUID) ->
     row = (
         await session.execute(
             sa.select(
-                MediaFile.id, MediaFile.display_name, Segment.start_ms, Segment.end_ms, Speaker.label
+                MediaFile.id,
+                MediaFile.display_name,
+                Segment.start_ms,
+                Segment.end_ms,
+                Speaker.label,
             )
             .join(Speaker, Speaker.id == Segment.speaker_id)
             .join(MediaFile, MediaFile.current_revision_id == Segment.revision_id)
@@ -210,9 +220,7 @@ async def best_sample_for_speaker(
     if media_file_id is not None:
         stmt = stmt.where(MediaFile.id == media_file_id)
     row = (
-        await session.execute(
-            stmt.order_by(sa.desc(Segment.end_ms - Segment.start_ms)).limit(1)
-        )
+        await session.execute(stmt.order_by(sa.desc(Segment.end_ms - Segment.start_ms)).limit(1))
     ).first()
     return _sample_from_row(row) if row else None
 
@@ -288,8 +296,27 @@ async def link_speaker(
 
     previous_id = speaker.global_speaker_id
     if previous_id == global_id:
+        if target is not None:
+            await identities_svc.assign_speaker_identity(
+                session,
+                speaker,
+                target,
+                actor=actor,
+                source=MatchSource.HUMAN,
+                reason="Confirmed through the speaker review workflow",
+            )
         return speaker
 
+    await identities_svc.assign_speaker_identity(
+        session,
+        speaker,
+        target,
+        actor=actor,
+        source=MatchSource.HUMAN,
+        reason="Manually linked through the speaker review workflow"
+        if target is not None
+        else "Manually detached through the speaker review workflow",
+    )
     speaker.global_speaker_id = global_id
     await session.execute(
         sa.update(SpeakerEmbedding)
@@ -310,8 +337,10 @@ async def link_speaker(
             action="speaker_linked" if global_id else "speaker_unlinked",
             entity_type="speaker",
             entity_id=str(speaker_id),
-            details={"global_speaker_id": str(global_id) if global_id else None,
-                     "previous_global_speaker_id": str(previous_id) if previous_id else None},
+            details={
+                "global_speaker_id": str(global_id) if global_id else None,
+                "previous_global_speaker_id": str(previous_id) if previous_id else None,
+            },
         )
     )
     await session.flush()
@@ -331,6 +360,7 @@ async def promote_speaker_to_global(
     fresh = GlobalSpeaker(name=(name or speaker.label).strip() or speaker.label)
     session.add(fresh)
     await session.flush()
+    await identities_svc.ensure_global_identity(session, fresh)
     await link_speaker(session, speaker_id, fresh.id, actor=actor)
     session.add(
         AuditEvent(
@@ -416,16 +446,13 @@ async def speaker_candidates(
     """Likely global identities for an unmatched file-local speaker, from its
     stored embeddings (available once any match run has embedded this pair)."""
     vectors = (
-        (
-            await session.execute(
-                sa.select(SpeakerEmbedding.vector, SpeakerEmbedding.model_id).where(
-                    SpeakerEmbedding.speaker_id == speaker_id,
-                    SpeakerEmbedding.stale.is_(False),
-                )
+        await session.execute(
+            sa.select(SpeakerEmbedding.vector, SpeakerEmbedding.model_id).where(
+                SpeakerEmbedding.speaker_id == speaker_id,
+                SpeakerEmbedding.stale.is_(False),
             )
         )
-        .all()
-    )
+    ).all()
     if not vectors:
         return []
     model_id = vectors[0].model_id
@@ -492,19 +519,10 @@ async def merge(
     absorb = await session.get(GlobalSpeaker, absorb_id)
     if keep is None or absorb is None:
         raise KeyError("global speaker not found")
+    keep_identity = await identities_svc.ensure_global_identity(session, keep)
+    absorb_identity = await identities_svc.ensure_global_identity(session, absorb)
 
-    await session.execute(
-        sa.update(Speaker)
-        .where(Speaker.global_speaker_id == absorb_id)
-        .values(global_speaker_id=keep_id)
-    )
-    await session.execute(
-        sa.update(SpeakerEmbedding)
-        .where(SpeakerEmbedding.global_speaker_id == absorb_id)
-        .values(global_speaker_id=keep_id)
-    )
-    await session.flush()
-    await _recompute_centroid(session, keep)
+    await identities_svc.merge_identities(session, keep_identity, absorb_identity, actor=actor)
     session.add(
         AuditEvent(
             actor=actor,
@@ -514,7 +532,6 @@ async def merge(
             details={"absorbed": str(absorb_id), "absorbed_name": absorb.name},
         )
     )
-    await session.delete(absorb)
     await session.flush()
     return keep
 
@@ -530,21 +547,25 @@ async def split(
     if speaker.global_speaker_id != global_id:
         raise ValueError("speaker does not belong to this global speaker")
 
-    fresh = GlobalSpeaker(
-        name=f"{speaker.label} (split)",
-        embedding_model_id=old.embedding_model_id,
+    old_identity = await identities_svc.ensure_global_identity(session, old)
+    linked_speakers = (
+        (await session.execute(sa.select(Speaker).where(Speaker.global_speaker_id == global_id)))
+        .scalars()
+        .all()
     )
-    session.add(fresh)
-    await session.flush()
-    speaker.global_speaker_id = fresh.id
-    await session.execute(
-        sa.update(SpeakerEmbedding)
-        .where(SpeakerEmbedding.speaker_id == speaker_id)
-        .values(global_speaker_id=fresh.id)
+    for linked_speaker in linked_speakers:
+        await identities_svc.speaker_observation(session, linked_speaker)
+    observation = await identities_svc.speaker_observation(session, speaker)
+    created_identity, _operation = await identities_svc.split_identity(
+        session,
+        old_identity,
+        [observation.id],
+        display_name=f"{speaker.label} (split)",
+        actor=actor,
     )
-    await session.flush()
-    await _recompute_centroid(session, fresh)
-    await _recompute_centroid(session, old)
+    fresh = await session.get(GlobalSpeaker, created_identity.id)
+    if fresh is None:
+        raise RuntimeError("canonical split did not create its audio compatibility identity")
     session.add(
         AuditEvent(
             actor=actor,
@@ -560,21 +581,44 @@ async def split(
 
 async def collect_reference_slices(
     session: AsyncSession, global_id: uuid.UUID
-) -> list[tuple[uuid.UUID, int, int]]:
+) -> list[tuple[uuid.UUID, int, int, int | None]]:
     """Best segments for voice enrollment: longest first, per current revisions,
-    until the target duration. Returns (media_file_id, start_ms, end_ms)."""
+    until the target duration. Returns media, span, and optional source channel."""
     stmt = (
-        sa.select(MediaFile.id, Segment.start_ms, Segment.end_ms)
+        sa.select(MediaFile.id, Segment)
         .join(Speaker, Speaker.id == Segment.speaker_id)
         .join(MediaFile, MediaFile.current_revision_id == Segment.revision_id)
-        .where(Speaker.global_speaker_id == global_id)
+            .where(
+                Speaker.global_speaker_id == global_id,
+            )
         .order_by(sa.desc(Segment.end_ms - Segment.start_ms))
         .limit(200)
     )
     rows = (await session.execute(stmt)).all()
-    slices: list[tuple[uuid.UUID, int, int]] = []
+    revision_ids = {segment.revision_id for _media_id, segment in rows}
+    all_segments = list(
+        (
+            await session.execute(
+                sa.select(Segment).where(Segment.revision_id.in_(revision_ids))
+            )
+        ).scalars()
+    )
+    # Overlap unsafety is only meaningful within a single media/revision timeline;
+    # computing it across pooled segments from different recordings would falsely flag
+    # same-timestamp turns in unrelated media as concurrent speakers.
+    segments_by_revision: dict[uuid.UUID, list[Segment]] = {}
+    for segment in all_segments:
+        segments_by_revision.setdefault(segment.revision_id, []).append(segment)
+    unsafe_ids: set[uuid.UUID] = set()
+    for revision_segments in segments_by_revision.values():
+        for index in overlap_diarization.unsafe_speaker_audio_indexes(revision_segments):
+            unsafe_ids.add(revision_segments[index].id)
+    slices: list[tuple[uuid.UUID, int, int, int | None]] = []
     total = 0.0
-    for media_id, start_ms, end_ms in rows:
+    for media_id, segment in rows:
+        if segment.id in unsafe_ids:
+            continue
+        start_ms, end_ms = segment.start_ms, segment.end_ms
         seconds = (end_ms - start_ms) / 1000
         if seconds < MIN_SEGMENT_SECONDS:
             continue
@@ -582,7 +626,14 @@ async def collect_reference_slices(
         if remaining <= 0:
             break
         take = min(seconds, remaining)
-        slices.append((media_id, start_ms, start_ms + int(take * 1000)))
+        slices.append(
+            (
+                media_id,
+                start_ms,
+                start_ms + int(take * 1000),
+                segment.channel_index,
+            )
+        )
         total += take
         if total >= REFERENCE_TARGET_SECONDS:
             break
@@ -601,9 +652,6 @@ async def promote_to_voice_profile(
     global_id: uuid.UUID,
     name: str,
     description: str,
-    consent_type: ConsentType,
-    consent_reference: str,
-    consent_attested_by: str,
     work_dir: Path,
     actor: str = "local",
 ) -> VoiceProfile:
@@ -616,7 +664,7 @@ async def promote_to_voice_profile(
 
     paths: dict[uuid.UUID, Path] = {}
     used_media: set[str] = set()
-    for media_id, _start_ms, _end_ms in slices:
+    for media_id, _start_ms, _end_ms, _channel_index in slices:
         if media_id not in paths:
             asset = await assets_svc.latest_of_kind(session, media_id, AssetKind.MASTER_WAV)
             if asset is not None:
@@ -624,8 +672,8 @@ async def promote_to_voice_profile(
         if media_id in paths:
             used_media.add(str(media_id))
     slice_specs = [
-        (paths[media_id], start_ms, end_ms)
-        for media_id, start_ms, end_ms in slices
+        (paths[media_id], start_ms, end_ms, channel_index)
+        for media_id, start_ms, end_ms, channel_index in slices
         if media_id in paths
     ]
     if not slice_specs:
@@ -660,10 +708,6 @@ async def promote_to_voice_profile(
         status=VoiceProfileStatus.READY,
         reference_asset_ids=[str(ref_asset.id)],
         global_speaker_id=global_id,
-        consent_type=consent_type,
-        consent_reference=consent_reference,
-        consent_attested_by=consent_attested_by,
-        consent_attested_at=datetime.now(UTC),
     )
     session.add(profile)
     session.add(
@@ -675,12 +719,12 @@ async def promote_to_voice_profile(
             details={
                 "global_speaker_id": str(global_id),
                 "global_speaker_name": global_speaker_name,
-                "consent_type": consent_type.value,
                 "reference_seconds": ref_asset.meta.get("seconds"),
             },
         )
     )
     await session.flush()
+    await identities_svc.create_voice_reference(session, profile, actor=actor)
     return profile
 
 

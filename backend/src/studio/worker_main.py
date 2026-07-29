@@ -10,13 +10,13 @@ from studio.db.session import build_engine, build_session_factory
 from studio.engines.registry import build_default_registry
 from studio.gpu import GpuCoordinator
 from studio.jobs.worker import Worker
-from studio.storage import LocalStorage
+from studio.storage import build_storage
 
 
 async def _run() -> None:
     settings = get_settings()
     session_factory = build_session_factory(build_engine())
-    storage = LocalStorage(settings.data_dir)
+    storage = build_storage(settings)
     gpu = GpuCoordinator()
     worker = Worker(
         session_factory=session_factory,

@@ -26,4 +26,3 @@ class RuntimeConfig:
         if memory_gib <= 4:
             return cls(device=device, x_query=5, x_center=30, x_max=32)
         return cls(device=device)
-

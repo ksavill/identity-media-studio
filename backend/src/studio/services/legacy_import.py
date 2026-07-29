@@ -122,10 +122,7 @@ def parse_v3_transcript(path: Path, media_stem: str) -> list[SegmentDraft]:
         if end_ms <= start_ms:
             continue
         speaker = (
-            row.get("display_name")
-            or row.get("speaker_name")
-            or row.get("speaker")
-            or "SPEAKER_00"
+            row.get("display_name") or row.get("speaker_name") or row.get("speaker") or "SPEAKER_00"
         )
         confidence = _seconds(row.get("confidence"))
         drafts.append(
@@ -393,9 +390,8 @@ async def read_v3_recordings(
     source_database_url: str, tenant_id: uuid.UUID | None = None
 ) -> list[V3Recording]:
     engine = create_async_engine(source_database_url, pool_pre_ping=True)
-    where = "WHERE r.tenant_id = :tenant_id" if tenant_id else ""
-    query = sa.text(
-        f"""
+    if tenant_id:
+        query_text = """
         SELECT r.id::text AS source_id,
                COALESCE(p.id::text, 'unassigned:' || r.tenant_id::text) AS project_source_id,
                COALESCE(p.name, t.name || ' - Unassigned') AS project_name,
@@ -405,10 +401,23 @@ async def read_v3_recordings(
           FROM recordings r
           JOIN tenants t ON t.id = r.tenant_id
           LEFT JOIN projects p ON p.id = r.project_id
-          {where}
+         WHERE r.tenant_id = :tenant_id
          ORDER BY t.name, p.name NULLS LAST, r.created_at
         """
-    )
+    else:
+        query_text = """
+        SELECT r.id::text AS source_id,
+               COALESCE(p.id::text, 'unassigned:' || r.tenant_id::text) AS project_source_id,
+               COALESCE(p.name, t.name || ' - Unassigned') AS project_name,
+               COALESCE(p.description, '') AS project_description,
+               r.title, r.original_filename, r.storage_uri, r.raw_transcript_uri,
+               r.duration_seconds
+          FROM recordings r
+          JOIN tenants t ON t.id = r.tenant_id
+          LEFT JOIN projects p ON p.id = r.project_id
+         ORDER BY t.name, p.name NULLS LAST, r.created_at
+        """
+    query = sa.text(query_text)
     try:
         async with engine.connect() as connection:
             rows = (await connection.execute(query, {"tenant_id": tenant_id})).mappings()
@@ -458,9 +467,7 @@ async def import_v3_database(
             stats.missing_files.append(record.audio_uri)
             continue
         transcript = (
-            resolve_file_uri(record.transcript_uri, storage_root)
-            if record.transcript_uri
-            else None
+            resolve_file_uri(record.transcript_uri, storage_root) if record.transcript_uri else None
         )
         drafts = (
             parse_v3_transcript(transcript, audio.stem)

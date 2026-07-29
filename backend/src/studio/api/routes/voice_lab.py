@@ -11,32 +11,42 @@ from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from studio.api import schemas
-from studio.api.deps import get_app_settings, get_registry, get_session, get_storage, require_user
+from studio.api import schemas, upload_safety
+from studio.api.deps import (
+    AuthenticatedUser,
+    get_app_settings,
+    get_registry,
+    get_session,
+    get_storage,
+    require_user,
+)
 from studio.core.config import Settings
 from studio.db.models import (
     Asset,
     AssetKind,
+    AuditEvent,
     Job,
+    JobStatus,
     JobType,
     Lane,
+    Project,
+    RenderStatus,
     VoiceLabMode,
     VoiceLabRender,
+    VoiceModelEvaluationCandidate,
     VoiceProfile,
     VoiceProfileStatus,
 )
-from studio.engines.base import EngineTask
+from studio.engines.base import EngineTask, SpeechEngine
 from studio.engines.registry import EngineRegistry
 from studio.jobs import queue
 from studio.rvc_native.status import is_installed
 from studio.services import assets as assets_svc
-from studio.services import openai_speech
+from studio.services import openai_speech, pronunciations, speech_controls
 from studio.services import settings as settings_svc
-from studio.storage import LocalStorage
+from studio.storage import Storage
 
-router = APIRouter(
-    prefix="/voice-lab", tags=["voice-lab"], dependencies=[Depends(require_user)]
-)
+router = APIRouter(prefix="/voice-lab", tags=["voice-lab"], dependencies=[Depends(require_user)])
 
 _EXT_RE = re.compile(r"^[a-z0-9]{1,10}$")
 
@@ -75,6 +85,7 @@ async def _ready_profile(
 async def voice_lab_status(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
+    registry: EngineRegistry = Depends(get_registry),
 ):
     secrets = await settings_svc.resolve_secrets(session, settings)
     ready_profiles = await session.scalar(
@@ -86,12 +97,16 @@ async def voice_lab_status(
         )
     )
     await session.rollback()
+    tts_engine = registry.get("openai-tts")
+    if not isinstance(tts_engine, SpeechEngine):
+        raise HTTPException(500, "OpenAI TTS engine violates the speech engine contract")
     return schemas.VoiceLabStatusOut(
         openai_configured=bool(secrets.get("openai_api_key")),
         rvc_runtime_installed=await asyncio.to_thread(is_installed),
         ready_rvc_profiles=int(ready_profiles or 0),
         tts_model=openai_speech.DEFAULT_MODEL,
         tts_voices=list(openai_speech.VOICES),
+        tts_control_capabilities=speech_controls.public_capabilities(tts_engine),
     )
 
 
@@ -114,9 +129,7 @@ async def create_voice_preview(
     secrets = await settings_svc.resolve_secrets(session, settings)
     api_key = secrets.get("openai_api_key")
     if not api_key:
-        raise HTTPException(
-            409, "OpenAI API key is not configured; add it in Settings or .env"
-        )
+        raise HTTPException(409, "OpenAI API key is not configured; add it in Settings or .env")
     await session.rollback()
     try:
         _, cached = await openai_speech.ensure_voice_preview(
@@ -156,11 +169,15 @@ async def create_upload_render(
     voice_profile_id: uuid.UUID = Form(...),
     isolate_vocals: bool = Form(False),
     pitch_shift_semitones: int = Form(0, ge=-24, le=24),
+    project_id: uuid.UUID | None = Form(None),
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
     registry: EngineRegistry = Depends(get_registry),
 ):
+    if project_id is not None and await session.get(Project, project_id) is None:
+        raise HTTPException(404, "project not found")
     profile = await _ready_profile(session, registry, voice_profile_id)
     profile_id = profile.id
     await session.rollback()
@@ -180,11 +197,21 @@ async def create_upload_render(
             await asyncio.to_thread(out.close)
         if size == 0:
             raise HTTPException(400, "empty upload")
+        malware_scan = await upload_safety.scan_staged_upload(tmp, settings)
         sha = digest.hexdigest()
+        render_params = {
+            "isolate_vocals": isolate_vocals,
+            "f0_method": "rmvpe",
+            "pitch_shift_semitones": pitch_shift_semitones,
+        }
+        profile = await session.get(VoiceProfile, profile_id)
+        if profile is None:
+            raise HTTPException(404, "target voice profile not found")
+        render_id = uuid.uuid4()
         source = await assets_svc.add_asset(
             session,
             storage,
-            project_id=None,
+            project_id=project_id,
             media_file_id=None,
             kind=AssetKind.VOICE_LAB_SOURCE,
             src=tmp,
@@ -192,19 +219,18 @@ async def create_upload_render(
             meta={
                 "original_name": Path(file.filename or "upload").name[:400],
                 "upload_sha256": sha,
+                "malware_scan": malware_scan,
             },
             known_sha256=sha,
         )
         render = VoiceLabRender(
+            id=render_id,
+            project_id=project_id,
             mode=VoiceLabMode.UPLOAD,
             display_name=Path(file.filename or "Voice Lab upload").name[:400],
             voice_profile_id=profile_id,
             source_asset_id=source.id,
-            params={
-                "isolate_vocals": isolate_vocals,
-                "f0_method": "rmvpe",
-                "pitch_shift_semitones": pitch_shift_semitones,
-            },
+            params=render_params,
         )
         session.add(render)
         await session.flush()
@@ -213,6 +239,7 @@ async def create_upload_render(
             type=JobType.VOICE_LAB,
             lane=Lane.GPU,
             payload={"render_id": str(render.id)},
+            project_id=project_id,
         )
         render.job_id = job.id
         await session.commit()
@@ -224,33 +251,65 @@ async def create_upload_render(
 @router.post("/renders/script", response_model=schemas.VoiceLabRenderOut, status_code=201)
 async def create_script_render(
     body: schemas.VoiceLabScriptIn,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_app_settings),
     registry: EngineRegistry = Depends(get_registry),
 ):
+    if body.project_id is not None and await session.get(Project, body.project_id) is None:
+        raise HTTPException(404, "project not found")
     profile = await _ready_profile(session, registry, body.voice_profile_id)
     if body.voice not in openai_speech.VOICES:
         raise HTTPException(400, f"unsupported OpenAI voice {body.voice!r}")
     secrets = await settings_svc.resolve_secrets(session, settings)
     if not secrets.get("openai_api_key"):
-        raise HTTPException(
-            409, "OpenAI API key is not configured; add it in Settings or .env"
-        )
+        raise HTTPException(409, "OpenAI API key is not configured; add it in Settings or .env")
     text = body.text.strip()
+    snapshot = (
+        await pronunciations.load_active_snapshot(session, body.project_id)
+        if body.project_id is not None
+        else pronunciations.empty_snapshot()
+    )
+    try:
+        tts_text, pronunciation = pronunciations.resolve(
+            text,
+            language=body.language,
+            snapshot=snapshot,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if len(tts_text) > 8192:
+        raise HTTPException(
+            422,
+            "resolved script exceeds the 8192-character TTS safety limit",
+        )
+    try:
+        normalized_controls = speech_controls.normalize_request(
+            body.speech_controls.model_dump(exclude_none=True)
+        )
+    except speech_controls.SpeechControlError as exc:
+        raise HTTPException(422, str(exc)) from None
+    render_params = {
+        "f0_method": "rmvpe",
+        "pitch_shift_semitones": body.pitch_shift_semitones,
+        "tts": {
+            "model": openai_speech.DEFAULT_MODEL,
+            "voice": body.voice,
+            "instructions": body.instructions.strip(),
+            "language": pronunciation["language"],
+            "speech_controls": normalized_controls,
+        },
+        "script_length": len(text),
+        "pronunciation": pronunciation,
+    }
+    render_id = uuid.uuid4()
     render = VoiceLabRender(
+        id=render_id,
+        project_id=body.project_id,
         mode=VoiceLabMode.SCRIPT,
         display_name=(text[:72] + ("..." if len(text) > 72 else "")),
         voice_profile_id=profile.id,
-        params={
-            "f0_method": "rmvpe",
-            "pitch_shift_semitones": body.pitch_shift_semitones,
-            "tts": {
-                "model": openai_speech.DEFAULT_MODEL,
-                "voice": body.voice,
-                "instructions": body.instructions.strip(),
-            },
-            "script_length": len(text),
-        },
+        params=render_params,
     )
     session.add(render)
     await session.flush()
@@ -259,20 +318,26 @@ async def create_script_render(
         type=JobType.VOICE_LAB,
         lane=Lane.GPU,
         payload={"render_id": str(render.id), "script": text},
+        project_id=body.project_id,
     )
+    job.payload = {**job.payload, "tts_text": tts_text}
     render.job_id = job.id
     await session.commit()
     return _render_out(render, job)
 
 
 @router.get("/renders", response_model=list[schemas.VoiceLabRenderOut])
-async def list_renders(limit: int = 50, session: AsyncSession = Depends(get_session)):
+async def list_renders(
+    limit: int = 50,
+    project_id: uuid.UUID | None = None,
+    session: AsyncSession = Depends(get_session),
+):
+    statement = sa.select(VoiceLabRender, Job).outerjoin(Job, Job.id == VoiceLabRender.job_id)
+    if project_id is not None:
+        statement = statement.where(VoiceLabRender.project_id == project_id)
     rows = (
         await session.execute(
-            sa.select(VoiceLabRender, Job)
-            .outerjoin(Job, Job.id == VoiceLabRender.job_id)
-            .order_by(VoiceLabRender.created_at.desc())
-            .limit(min(max(limit, 1), 200))
+            statement.order_by(VoiceLabRender.created_at.desc()).limit(min(max(limit, 1), 200))
         )
     ).all()
     return [_render_out(render, job) for render, job in rows]
@@ -292,13 +357,86 @@ async def get_render(render_id: uuid.UUID, session: AsyncSession = Depends(get_s
     return _render_out(*row)
 
 
+@router.delete("/renders/{render_id}", status_code=204)
+async def delete_render(
+    render_id: uuid.UUID,
+    actor: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+):
+    render = (
+        await session.execute(
+            sa.select(VoiceLabRender)
+            .where(VoiceLabRender.id == render_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if render is None:
+        raise HTTPException(404, "Voice Lab render not found")
+
+    job = await session.get(Job, render.job_id) if render.job_id is not None else None
+    job_is_active = job is not None and job.status in {
+        JobStatus.QUEUED,
+        JobStatus.RUNNING,
+    }
+    render_is_active = render.status == RenderStatus.RUNNING or (
+        render.status == RenderStatus.PENDING
+        and (job is None or job.status in {JobStatus.QUEUED, JobStatus.RUNNING})
+    )
+    if job_is_active or render_is_active:
+        raise HTTPException(
+            409,
+            {
+                "code": "voice_lab_render_active",
+                "message": "wait for the audition to finish or cancel its job before deleting it",
+            },
+        )
+
+    evaluation_id = await session.scalar(
+        sa.select(VoiceModelEvaluationCandidate.evaluation_id)
+        .where(VoiceModelEvaluationCandidate.render_id == render.id)
+        .limit(1)
+    )
+    if evaluation_id is not None:
+        raise HTTPException(
+            409,
+            {
+                "code": "voice_lab_render_in_evaluation",
+                "message": "this audition is evidence in a voice model evaluation and cannot be deleted",
+                "evaluation_id": str(evaluation_id),
+            },
+        )
+
+    details = {
+        "project_id": str(render.project_id) if render.project_id else None,
+        "voice_profile_id": str(render.voice_profile_id),
+        "mode": render.mode.value,
+        "status": render.status.value,
+        "job_id": str(render.job_id) if render.job_id else None,
+        "source_asset_id": str(render.source_asset_id) if render.source_asset_id else None,
+        "output_asset_id": str(render.output_asset_id) if render.output_asset_id else None,
+        "artifacts_retained_for_audit": True,
+    }
+    session.add(
+        AuditEvent(
+            actor=actor.email,
+            action="voice_lab_render_deleted",
+            entity_type="voice_lab_render",
+            entity_id=str(render.id),
+            details=details,
+        )
+    )
+    await session.delete(render)
+    await session.commit()
+
+
 @router.get("/renders/{render_id}/audio")
 async def render_audio(
     render_id: uuid.UUID,
     kind: str = "output",
     download: bool = False,
+    actor: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-    storage: LocalStorage = Depends(get_storage),
+    storage: Storage = Depends(get_storage),
 ):
     render = await session.get(VoiceLabRender, render_id)
     if render is None:
@@ -320,10 +458,25 @@ async def render_audio(
         "flac": "audio/flac",
         "ogg": "audio/ogg",
     }.get(ext, "application/octet-stream")
+    watermark_claim = (asset.meta or {}).get("synthetic_audio")
     filename = None
     if download:
         stem = Path(render.display_name).stem[:120] or "voice-lab"
-        filename = f"{stem}-{kind}.{ext}"
+        synthetic_label = "-synthetic" if isinstance(watermark_claim, dict) else ""
+        filename = f"{stem}{synthetic_label}-{kind}.{ext}"
     path = storage.path_for(asset.uri)
     await session.rollback()
-    return FileResponse(path, media_type=media_type, filename=filename)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=filename,
+        headers=(
+            {
+                "X-Studio-Synthetic-Audio": "true",
+                "X-Studio-Synthetic-Disclosure": "required",
+                "X-Studio-Watermark-ID": str(watermark_claim.get("watermark_id") or ""),
+            }
+            if isinstance(watermark_claim, dict)
+            else None
+        ),
+    )

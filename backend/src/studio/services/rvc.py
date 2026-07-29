@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -20,6 +21,7 @@ from studio.rvc_native.checkpoint import load_checkpoint
 from studio.rvc_native.models import ensure
 from studio.rvc_native.runtime import ConversionOptions, default_runtime
 from studio.services import assets as assets_svc
+from studio.services import overlap_diarization
 from studio.storage import Storage
 
 TRAIN_SAMPLE_RATE = 40_000
@@ -43,6 +45,13 @@ async def _run_module(
     """Run a Studio-owned training stage with isolated process/GPU cleanup."""
     environment = os.environ.copy()
     environment.setdefault("TORCHDYNAMO_DISABLE", "1")
+    # Librosa registers cache-enabled Numba functions at import time. A deployment
+    # may make the virtualenv and the service user's home read-only, so give Numba
+    # an explicit cache beneath the process temp directory.
+    environment.setdefault(
+        "NUMBA_CACHE_DIR",
+        str(Path(tempfile.gettempdir()) / "studio-numba-cache"),
+    )
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -57,7 +66,10 @@ async def _run_module(
     last_update = 0.0
     assert proc.stdout is not None
     while line := await proc.stdout.readline():
-        text = line.decode(errors="replace").strip()
+        # Native libraries occasionally emit embedded NUL bytes while tearing
+        # down a failed multiprocessing worker. Keep logs/errors valid for
+        # PostgreSQL text columns and downstream JSON encoders.
+        text = line.decode(errors="replace").replace("\x00", "\N{REPLACEMENT CHARACTER}").strip()
         if not text:
             continue
         tail.append(text)
@@ -69,13 +81,11 @@ async def _run_module(
     code = await proc.wait()
     if code != 0:
         raise NativeRvcError(
-            f"native RVC stage {module.rsplit('.', 1)[-1]} failed ({code}): "
-            f"{' | '.join(tail[-8:])}"
+            f"native RVC stage {module.rsplit('.', 1)[-1]} failed ({code}): {' | '.join(tail[-8:])}"
         )
     if any("Traceback (most recent call last)" in line for line in tail):
         raise NativeRvcError(
-            f"native RVC stage {module.rsplit('.', 1)[-1]} failed: "
-            f"{' | '.join(tail[-8:])}"
+            f"native RVC stage {module.rsplit('.', 1)[-1]} failed: {' | '.join(tail[-8:])}"
         )
     return "\n".join(tail)
 
@@ -90,19 +100,36 @@ async def build_dataset(
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = (
         await session.execute(
-            sa.select(MediaFile.id, Segment.start_ms, Segment.end_ms)
+            sa.select(MediaFile.id, Segment)
             .join(Speaker, Speaker.id == Segment.speaker_id)
             .join(MediaFile, MediaFile.current_revision_id == Segment.revision_id)
-            .where(Speaker.global_speaker_id == global_id)
+            .where(
+                Speaker.global_speaker_id == global_id,
+            )
             .order_by(sa.desc(Segment.end_ms - Segment.start_ms))
             .limit(2000)
         )
     ).all()
+    revision_ids = {segment.revision_id for _media_id, segment in rows}
+    all_segments = list(
+        (
+            await session.execute(
+                sa.select(Segment).where(Segment.revision_id.in_(revision_ids))
+            )
+        ).scalars()
+    )
+    unsafe_ids = {
+        all_segments[index].id
+        for index in overlap_diarization.unsafe_speaker_audio_indexes(all_segments)
+    }
 
     cache: dict[uuid.UUID, tuple[np.ndarray, int] | None] = {}
     total = 0.0
     count = 0
-    for media_id, start_ms, end_ms in rows:
+    for media_id, segment in rows:
+        if segment.id in unsafe_ids:
+            continue
+        start_ms, end_ms = segment.start_ms, segment.end_ms
         if (end_ms - start_ms) / 1000 < MIN_SLICE_SECONDS or total >= MAX_DATASET_SECONDS:
             continue
         if media_id not in cache:
@@ -111,16 +138,26 @@ async def build_dataset(
                 cache[media_id] = None
             else:
                 data, sample_rate = dsp.read_wav(storage.path_for(master.uri))
-                cache[media_id] = (data.mean(axis=1, keepdims=True), sample_rate)
+                cache[media_id] = (data, sample_rate)
         entry = cache[media_id]
         if entry is None:
             continue
         data, sample_rate = entry
+        if segment.channel_index is not None:
+            if not 0 <= segment.channel_index < data.shape[1]:
+                continue
+            segment_audio = data[:, segment.channel_index : segment.channel_index + 1]
+        else:
+            segment_audio = data.mean(axis=1, keepdims=True)
         start = int(start_ms / 1000 * sample_rate)
-        end = min(int(end_ms / 1000 * sample_rate), data.shape[0])
+        end = min(int(end_ms / 1000 * sample_rate), segment_audio.shape[0])
         if end <= start:
             continue
-        dsp.write_wav(out_dir / f"slice_{count:04d}.wav", data[start:end], sample_rate)
+        dsp.write_wav(
+            out_dir / f"slice_{count:04d}.wav",
+            segment_audio[start:end],
+            sample_rate,
+        )
         total += (end - start) / sample_rate
         count += 1
     return round(total, 2)
@@ -134,11 +171,7 @@ def _training_root(model_name: str) -> tuple[Path, Path]:
 
 
 def _trained_artifacts(experiment: Path) -> tuple[Path, Path]:
-    weights = [
-        path
-        for path in experiment.glob("*.pth")
-        if not path.name.startswith(("G_", "D_"))
-    ]
+    weights = [path for path in experiment.glob("*.pth") if not path.name.startswith(("G_", "D_"))]
     indexes = list(experiment.glob("*.index"))
     if not weights:
         raise NativeRvcError(f"native training produced no inference weight in {experiment}")
@@ -151,11 +184,7 @@ def _trained_artifacts(experiment: Path) -> tuple[Path, Path]:
 
 
 def _verify_training_epoch(experiment: Path, requested_epoch: int) -> Path:
-    weights = [
-        path
-        for path in experiment.glob("*.pth")
-        if not path.name.startswith(("G_", "D_"))
-    ]
+    weights = [path for path in experiment.glob("*.pth") if not path.name.startswith(("G_", "D_"))]
     if not weights:
         raise NativeRvcError("native training produced no inference checkpoint")
     weight = max(weights, key=lambda path: path.stat().st_mtime_ns)
@@ -189,8 +218,17 @@ async def train(
     await _run_module(
         "studio.rvc_native.train.preprocess.preprocess",
         [
-            str(experiment), str(dataset_dir), str(TRAIN_SAMPLE_RATE), "8",
-            "Automatic", "False", "False", "0.7", "3.0", "0.3", "post",
+            str(experiment),
+            str(dataset_dir),
+            str(TRAIN_SAMPLE_RATE),
+            "8",
+            "Automatic",
+            "False",
+            "False",
+            "0.7",
+            "3.0",
+            "0.3",
+            "post",
         ],
         cwd=root,
         progress=progress,
