@@ -81,6 +81,7 @@ function NavSection({ label, items, collapseId, dense }: { label: string; items:
         <button
           type="button"
           className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-md px-3 py-1 text-[10px] font-semibold tracking-[0.16em] text-zinc-600 uppercase hover:text-zinc-400 lg:justify-start"
+          aria-label={label}
           aria-expanded={open}
           onClick={() => setStoredOpen(!open)}
         >

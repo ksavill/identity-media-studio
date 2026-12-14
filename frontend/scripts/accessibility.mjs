@@ -180,6 +180,7 @@ async function mockApi(page, state) {
           duration: {},
           model: {},
           confidence: {},
+          identity_scope: {},
           rights: {},
           approval: {},
         },
@@ -310,6 +311,12 @@ async function keyboardChecks(browser, baseUrl) {
     'main-content',
     'skip link moves focus to main content',
   )
+
+  const moreTools = page.getByRole('button', { name: 'More workspace tools', exact: true })
+  await moreTools.focus()
+  assert.equal(await moreTools.getAttribute('aria-expanded'), 'false')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-expanded') === 'true')
 
   const searchLink = page.locator('nav[aria-label="Primary navigation"] a[href="/search"]').first()
   await searchLink.focus()

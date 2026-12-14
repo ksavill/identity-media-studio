@@ -46,6 +46,14 @@ jobs:
         run: uv run ruff check src tests
       - name: Type-check security-critical boundaries
         run: uv run mypy
+      - name: Generate disposable settings for the CI database
+        run: |
+          set -euo pipefail
+          for key in STUDIO_SECRET_KEY STUDIO_INITIAL_ADMIN_PASSWORD; do
+            value="$(openssl rand -hex 32)"
+            echo "::add-mask::$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
       - name: Verify migration history and offline SQL
         run: |
           uv run studio-migrate-check
