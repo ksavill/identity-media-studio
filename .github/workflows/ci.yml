@@ -66,7 +66,7 @@ jobs:
         run: uv run python -m studio.tools.verify_roadmap --root ..
       - name: Tests
         timeout-minutes: 30
-        run: uv run pytest -v --tb=short
+        run: uv run --extra observability pytest -v --tb=short
 
   frontend:
     runs-on: ubuntu-latest

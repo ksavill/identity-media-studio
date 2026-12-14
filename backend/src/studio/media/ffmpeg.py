@@ -653,7 +653,9 @@ async def extract_video_poster(
             "-frames:v",
             "1",
             "-vf",
-            f"scale='min({maximum_width},iw)':-2:flags=lanczos",
+            f"scale='min({maximum_width},iw)':-2:flags=lanczos:out_range=full",
+            "-color_range",
+            "pc",
             "-q:v",
             "2",
             str(dst),
@@ -685,9 +687,11 @@ async def extract_video_filmstrip(
             "-vf",
             (
                 f"fps=1/{interval_seconds:.6f},"
-                f"scale={frame_width}:-2:flags=lanczos,"
+                f"scale={frame_width}:-2:flags=lanczos:out_range=full,"
                 f"tile={columns}x{rows}:padding=2:margin=2"
             ),
+            "-color_range",
+            "pc",
             "-frames:v",
             "1",
             "-q:v",
