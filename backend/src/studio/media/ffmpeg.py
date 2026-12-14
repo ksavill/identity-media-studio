@@ -40,15 +40,22 @@ async def _read_bounded(
 
 
 async def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
-    if proc.returncode is not None:
-        return
-    try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-    except ProcessLookupError:
-        pass
+    if proc.returncode is None:
+        try:
+            if os.name == "posix" and os.getpgid(proc.pid) == proc.pid:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+
+    # A paused pipe can prevent wait() from finishing even after the child exits.
+    # Discard pending bytes in fixed chunks once the original readers have stopped.
+    async def discard(stream: asyncio.StreamReader) -> None:
+        while await stream.read(64 * 1024):
+            pass
+
+    await asyncio.gather(*(discard(s) for s in (proc.stdout, proc.stderr) if s is not None))
     await proc.wait()
 
 
@@ -77,11 +84,11 @@ async def _communicate_bounded(
         )
         return stdout, stderr
     except BaseException:
-        await _kill_process_tree(proc)
         for task in tasks:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await _kill_process_tree(proc)
         raise
 
 

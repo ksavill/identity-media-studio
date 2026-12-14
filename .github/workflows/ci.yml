@@ -65,7 +65,8 @@ jobs:
       - name: Verify roadmap evidence
         run: uv run python -m studio.tools.verify_roadmap --root ..
       - name: Tests
-        run: uv run pytest -q
+        timeout-minutes: 30
+        run: uv run pytest -v --tb=short
 
   frontend:
     runs-on: ubuntu-latest

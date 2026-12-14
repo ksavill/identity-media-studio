@@ -122,24 +122,41 @@ def test_required_linux_decoder_sandbox_rejects_missing_executable(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="asyncio subprocess bounded-read hangs on the Windows Proactor loop; "
-    "the bounded reader runs on Linux (the supported worker platform) in CI",
-)
-async def test_decoder_output_is_stopped_while_streaming_at_the_limit():
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+async def test_decoder_output_is_stopped_while_streaming_at_the_limit(stream):
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
-        "import sys; sys.stdout.buffer.write(b'x' * 200000); sys.stdout.flush()",
+        f"import sys; sys.{stream}.buffer.write(b'x' * 2000000); sys.{stream}.flush()",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    with pytest.raises(ffmpeg._OutputLimitExceeded, match="stdout"):
-        await ffmpeg._communicate_bounded(
-            process,
-            timeout_seconds=5,
-            stdout_limit_bytes=1024,
-            stderr_limit_bytes=1024,
-        )
+    async with asyncio.timeout(10):
+        with pytest.raises(ffmpeg._OutputLimitExceeded, match=stream):
+            await ffmpeg._communicate_bounded(
+                process,
+                timeout_seconds=5,
+                stdout_limit_bytes=1024,
+                stderr_limit_bytes=1024,
+            )
+    assert process.returncode is not None
+
+
+@pytest.mark.asyncio
+async def test_decoder_timeout_reaps_child_without_a_private_process_group():
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(30)",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    async with asyncio.timeout(10):
+        with pytest.raises(TimeoutError):
+            await ffmpeg._communicate_bounded(
+                process,
+                timeout_seconds=0.1,
+                stdout_limit_bytes=1024,
+                stderr_limit_bytes=1024,
+            )
     assert process.returncode is not None
