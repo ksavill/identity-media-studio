@@ -654,6 +654,10 @@ async def extract_video_poster(
             "1",
             "-vf",
             f"scale='min({maximum_width},iw)':-2:flags=lanczos:out_range=full",
+            # When a seek lands past the last frame, FFmpeg 8 has no frame
+            # to infer the JPEG pixel format from. Allow the caller's retry.
+            "-pix_fmt",
+            "yuvj420p",
             "-color_range",
             "pc",
             "-q:v",
